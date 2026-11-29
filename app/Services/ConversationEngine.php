@@ -160,6 +160,25 @@ class ConversationEngine
             ));
         }
 
+        if (($reply['handoff'] ?? false) && trim((string) ($reply['text'] ?? '')) === '') {
+            // A channel-neutral silent handoff must not create an empty
+            // assistant message that an outbound transport could dispatch.
+            $conversation->update([
+                'status' => 'human',
+                'intent' => 'handoff',
+                'priority' => 'high',
+                'handoff_reason' => $conversation->handoff_reason
+                    ?: ($reply['escalation_reason'] ?? 'The automated reply requires human review.'),
+                'last_message_at' => now(),
+            ]);
+
+            return $this->rememberResponse($customerMessage, $this->humanQueueResponse(
+                $conversation,
+                $customerMessage,
+                $requestId,
+            ));
+        }
+
         if (($reply['silent'] ?? false) === true) {
             $conversation->update(['intent' => 'conversation', 'last_message_at' => now()]);
 

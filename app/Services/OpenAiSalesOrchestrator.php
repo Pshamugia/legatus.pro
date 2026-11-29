@@ -287,19 +287,20 @@ class OpenAiSalesOrchestrator
                             'found' => count(data_get($search, 'result.products', [])) + count(data_get($search, 'result.unavailable_products', [])),
                         ])->all(),
                     ];
-                if ($matchScope === 'exact_identity'
+                $needsExactReresolution = $matchScope === 'exact_identity'
                     && $explicitNameIdentity === null
-                    && in_array($catalogContext['catalog_scope_action'] ?? 'replace', ['continue', 'refine'], true)
+                    && in_array($catalogContext['catalog_scope_action'] ?? 'replace', ['continue', 'refine'], true);
+                $needsMultiTargetReresolution = $matchScope === 'entity_family'
+                    && $resolvedQueries->count() === 1;
+                if (($needsExactReresolution || $needsMultiTargetReresolution)
                     && $resolvedQueries->count() === 1
                     && ($result['products'] ?? []) === []
                     && ($result['unavailable_products'] ?? []) === []
                     && $this->fallbackAvailable($primaryModel)) {
-                    // A syntactically valid exact lookup may still be a bad
-                    // interpretation of the conversation (for example, a
-                    // failed bundle search followed by a request for the same
-                    // creator's individual items). Ask the stronger model to
-                    // re-resolve meaning before accepting a broad "none exist"
-                    // conclusion. Business facts still come only from tools.
+                    // One model may collapse several independently requested
+                    // entities into one unsearchable phrase. Re-resolve an
+                    // empty single-query interpretation before accepting it.
+                    // Business facts still come only from tenant tools.
                     $fallbackAttempted = true;
                     $alternateContext = $this->resolveCatalogFollowUp(
                         $agent,
@@ -313,12 +314,22 @@ class OpenAiSalesOrchestrator
                     );
                     $alternateContext = $this->mergeActiveCatalogScope($conversation, $alternateContext);
                     $alternateQuery = trim((string) ($alternateContext['resolved_query'] ?? ''));
+                    $alternateQueries = collect($alternateContext['resolved_queries'] ?? [])
+                        ->filter(fn ($query): bool => is_string($query) && trim($query) !== '')
+                        ->map(fn (string $query): string => trim($query))
+                        ->whenEmpty(fn (Collection $queries): Collection => $queries->push($alternateQuery))
+                        ->unique(fn (string $query): string => mb_strtolower($query))
+                        ->take(10)
+                        ->values();
                     $alternateScope = (string) ($alternateContext['catalog_match_scope'] ?? 'exact_identity');
                     if (($alternateContext['is_catalog_follow_up'] ?? false) === true
-                        && $alternateQuery !== ''
-                        && ($alternateScope === 'entity_family' || $alternateQuery !== $resolvedQuery)) {
+                        && $alternateQueries->isNotEmpty()
+                        && ($alternateQueries->count() > 1
+                            || $alternateScope !== $matchScope
+                            || $alternateQuery !== $resolvedQuery)) {
                         $catalogContext = $alternateContext;
-                        $resolvedQuery = $alternateQuery;
+                        $resolvedQueries = $alternateQueries;
+                        $resolvedQuery = $alternateQueries->first();
                         $matchScope = $alternateScope;
                         $resolvedCategory = filled($alternateContext['resolved_category'] ?? null)
                             ? (string) $alternateContext['resolved_category']
@@ -337,11 +348,31 @@ class OpenAiSalesOrchestrator
                             '_entity_family_match' => $matchScope === 'entity_family',
                             '_return_all_matches' => $expectsCompleteSet,
                         ];
-                        $result = $this->tools->execute('search_products', $arguments, $agent, $conversation);
+                        $individualSearches = $resolvedQueries->map(function (string $query) use ($arguments, $agent, $conversation): array {
+                            $queryArguments = array_replace($arguments, ['query' => $query]);
+
+                            return [
+                                'arguments' => $queryArguments,
+                                'result' => $this->tools->execute('search_products', $queryArguments, $agent, $conversation),
+                            ];
+                        });
+                        $result = $individualSearches->count() === 1
+                            ? $individualSearches->first()['result']
+                            : [
+                                'ok' => $individualSearches->every(fn (array $search): bool => data_get($search, 'result.ok') === true),
+                                'result_scope' => 'complete',
+                                'products' => $individualSearches->pluck('result.products')->flatten(1)->unique('id')->values()->all(),
+                                'unavailable_products' => $individualSearches->pluck('result.unavailable_products')->flatten(1)->unique('id')->values()->all(),
+                                'related_products' => $individualSearches->pluck('result.related_products')->flatten(1)->unique('id')->values()->all(),
+                                'queries' => $individualSearches->map(fn (array $search): array => [
+                                    'query' => $search['arguments']['query'],
+                                    'found' => count(data_get($search, 'result.products', [])) + count(data_get($search, 'result.unavailable_products', [])),
+                                ])->all(),
+                            ];
                         $used[] = ['name' => 'semantic_resolution_fallback', 'arguments' => [], 'result' => [
                             'ok' => true,
                             'model' => $this->fallbackModel(),
-                            'reason' => 'empty_exact_lookup',
+                            'reason' => $needsMultiTargetReresolution ? 'empty_single_entity_family_lookup' : 'empty_exact_lookup',
                         ]];
                     }
                 }
@@ -1718,7 +1749,24 @@ class OpenAiSalesOrchestrator
             $escalationReason = null;
         }
 
-        if ($broadLookupMiss && $conversation->fresh()->status !== 'human') {
+        if ($broadLookupMiss
+            && $this->isDirectSocialConversation($conversation)
+            && $agent->humanHandoffEnabled()
+            && $conversation->fresh()->status !== 'human') {
+            // An empty entity-family lookup is not strong enough evidence to
+            // tell a social customer that the business has none. Stop before
+            // posting a generic limitation and leave the verified search trace
+            // for a person to review.
+            $reason = 'No matching catalog item was verified for a direct social conversation.';
+            $this->forceHandoff(
+                $conversation,
+                $reason,
+                'Review every independently requested catalog target and reply from the current catalog or storefront.',
+            );
+            $data = $this->handoffReply('', $reason, ['direct_social_catalog_review']);
+            $escalationReason = null;
+            $used[] = ['name' => 'direct_social_catalog_review', 'arguments' => [], 'result' => ['ok' => true]];
+        } elseif ($broadLookupMiss && $conversation->fresh()->status !== 'human') {
             // An empty genre/category search does not prove that the business
             // has no such products, especially when language and topic were
             // combined into an unsearchable phrase.
@@ -1773,7 +1821,8 @@ class OpenAiSalesOrchestrator
             $data['handoff'] = $handoffEnabled;
             $data['intent'] = $handoffEnabled ? 'handoff' : 'discovery';
             $data['escalation_reason'] = $handoffEnabled ? $escalationReason : null;
-            $data['text'] = $publicComment ? '' : ($handoffEnabled
+            $silentSocialHandoff = $handoffEnabled && $this->isDirectSocialConversation($conversation);
+            $data['text'] = ($publicComment || $silentSocialHandoff) ? '' : ($handoffEnabled
                 ? $this->safeHandoffText($message)
                 : $this->safeUnavailableText($message));
         }
@@ -2657,7 +2706,12 @@ class OpenAiSalesOrchestrator
                 'recommendation_category' => ['type' => ['string', 'null']],
                 'recommendation_occasion' => ['type' => ['string', 'null']],
                 'resolved_query' => ['type' => ['string', 'null']],
-                'resolved_queries' => ['type' => 'array', 'items' => ['type' => 'string'], 'maxItems' => 10],
+                'resolved_queries' => [
+                    'type' => 'array',
+                    'items' => ['type' => 'string'],
+                    'maxItems' => 10,
+                    'description' => 'One stable search target per independently requested product, person, author, creator, brand, series, category, subject, theme, or attribute. Never merge multiple named targets into one entry.',
+                ],
                 'referenced_product_id' => ['type' => ['integer', 'null']],
                 'resolved_category' => [
                     'type' => ['string', 'null'],
@@ -3594,6 +3648,11 @@ class OpenAiSalesOrchestrator
             'suggested_reply' => $current->suggested_reply ?: $suggestedReply,
             'outcome' => 'human_handoff',
         ]);
+    }
+
+    private function isDirectSocialConversation(Conversation $conversation): bool
+    {
+        return in_array($conversation->channel, ['facebook', 'instagram', 'whatsapp'], true);
     }
 
     private function respondToExistingOrderRequest(

@@ -552,6 +552,99 @@ class HybridModelRoutingTest extends TestCase
         $this->assertSame('gpt-5.6-luna', $models[array_key_last($models)]);
     }
 
+    public function test_empty_combined_multi_author_query_is_re_resolved_and_searched_per_author(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $agent->update(['settings' => array_merge($agent->settings ?? [], [
+            'catalog_search_url' => 'https://chapter.test/search?q={query}',
+        ])]);
+        $first = $agent->products()->create([
+            'name' => 'Zaza Gomarteli poems',
+            'search_text' => 'Zaza Gomarteli poems',
+            'price' => 20,
+            'stock' => 1,
+            'is_active' => true,
+            'metadata' => ['author' => 'Zaza Gomarteli'],
+        ]);
+        $second = $agent->products()->create([
+            'name' => 'Tariel Kharkhelauri poems',
+            'search_text' => 'Tariel Kharkhelauri poems',
+            'price' => 22,
+            'stock' => 1,
+            'is_active' => true,
+            'metadata' => ['author' => 'Tariel Kharkhelauri'],
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'combined-authors-regression',
+            'status' => 'ai',
+            'channel' => 'facebook',
+        ]);
+        $this->enableHybridCanary();
+
+        Http::fake(function ($request) use ($first, $second) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                $isSol = $request->data()['model'] === 'gpt-5.6-sol';
+
+                return Http::response([
+                    'id' => $isSol ? 'sol-author-resolution' : 'luna-combined-author-resolution',
+                    'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                        'is_delivery_request' => false,
+                        'is_catalog_follow_up' => true,
+                        'catalog_scope_action' => 'replace',
+                        'recommendation_scope' => 'none',
+                        'recommendation_query' => null,
+                        'recommendation_category' => null,
+                        'recommendation_occasion' => null,
+                        'resolved_query' => $isSol ? 'Zaza Gomarteli' : 'Zaza Gomarteli and Tariel Kharkhelauri',
+                        'resolved_queries' => $isSol
+                            ? ['Zaza Gomarteli', 'Tariel Kharkhelauri']
+                            : ['Zaza Gomarteli and Tariel Kharkhelauri'],
+                        'catalog_match_scope' => 'entity_family',
+                        'exclude_product_ids' => [],
+                        'expects_complete_set' => false,
+                    ])]]]],
+                    'usage' => [],
+                ]);
+            }
+
+            return Http::response($this->strictResponse(
+                'multi-author-final',
+                "I found {$first->name} and {$second->name}.",
+                [],
+                [$first->id, $second->id],
+                [
+                    ['type' => 'product', 'product_id' => $first->id, 'amount' => null, 'quantity' => null, 'reference' => null],
+                    ['type' => 'product', 'product_id' => $second->id, 'amount' => null, 'quantity' => null, 'reference' => null],
+                ],
+            ));
+        });
+
+        $reply = app(SalesAgentService::class)->reply(
+            $agent,
+            'Do you have poems by Zaza Gomarteli and Tariel Kharkhelauri?',
+            $conversation,
+        );
+
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $searches = collect($run->tools_used)->where('name', 'search_products')->values();
+        $this->assertSame(['Zaza Gomarteli', 'Tariel Kharkhelauri'], $searches->pluck('arguments.query')->all());
+        $this->assertSame(
+            [$first->id, $second->id],
+            $searches->pluck('result.products')->flatten(1)->pluck('id')->all(),
+            json_encode($searches->all(), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+        $this->assertContains('semantic_resolution_fallback', $reply['tools_used']);
+        $this->assertSame([$first->id, $second->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertFalse($reply['handoff']);
+        $fallback = collect($run->tools_used)->firstWhere('name', 'semantic_resolution_fallback');
+        $this->assertSame('empty_single_entity_family_lookup', data_get($fallback, 'result.reason'));
+    }
+
     public function test_custom_business_knowledge_is_retrieved_before_the_model_chooses_tools(): void
     {
         $this->seed();

@@ -999,6 +999,20 @@ class MetaTransportTest extends TestCase
         ]);
         $this->assertArrayNotHasKey('text', $inbound->payload);
         $this->assertTrue($inbound->payload['content_removed']);
+
+        (new ProcessMetaInboundMessage($inbound->id))->handle(
+            app(ConversationEngine::class),
+            app(ChannelMessageDispatcher::class),
+        );
+
+        $this->assertSame(1, Message::query()
+            ->where('conversation_id', $inbound->conversation_id)
+            ->where('role', 'assistant')
+            ->count());
+        $this->assertSame(1, $connection->channelMessages()
+            ->where('conversation_id', $inbound->conversation_id)
+            ->where('direction', 'outbound')
+            ->count());
         Queue::assertPushed(SendMetaMessage::class, 1);
     }
 

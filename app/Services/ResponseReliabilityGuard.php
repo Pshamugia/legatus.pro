@@ -37,6 +37,20 @@ final class ResponseReliabilityGuard
             return $reply;
         }
 
+        if (($reply['handoff'] ?? false) === true && trim((string) ($reply['text'] ?? '')) === '') {
+            // Empty text is intentional for a silent human handoff. Replacing
+            // it with a clarification would create the very outbound message
+            // that the orchestrator explicitly stopped.
+            return array_replace($reply, [
+                'text' => '',
+                'intent' => 'handoff',
+                'confidence' => max(0.0, min(1.0, (float) ($reply['confidence'] ?? 1))),
+                'handoff' => true,
+                'products' => [],
+                'sources' => [],
+            ]);
+        }
+
         $issues = [];
         $georgian = preg_match('/[\x{10A0}-\x{10FF}]/u', $customerMessage) === 1;
         $text = trim((string) ($reply['text'] ?? ''));

@@ -1093,22 +1093,22 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertSame($products->pluck('id')->all(), collect($reply['products'])->pluck('id')->all());
     }
 
-    public function test_luna_plans_multiple_subjects_semantically_without_splitting_multiword_entities(): void
+    public function test_luna_searches_multiple_named_authors_as_independent_catalog_targets(): void
     {
         $this->seed();
         $agent = Agent::firstOrFail();
         $agent->products()->update(['is_active' => false]);
         $agent->update(['settings' => array_merge($agent->settings ?? [], ['catalog_search_url' => ''])]);
         $physics = $agent->products()->create([
-            'name' => 'Physics fundamentals',
-            'search_text' => 'Physics fundamentals',
+            'name' => 'Zaza Gomarteli poems',
+            'search_text' => 'Zaza Gomarteli poems',
             'price' => 20,
             'stock' => 2,
             'is_active' => true,
         ]);
         $mathematics = $agent->products()->create([
-            'name' => 'Mathematics guide',
-            'search_text' => 'Mathematics guide',
+            'name' => 'Tariel Kharkhelauri poems',
+            'search_text' => 'Tariel Kharkhelauri poems',
             'price' => 24,
             'stock' => 3,
             'is_active' => true,
@@ -1144,8 +1144,8 @@ class OpenAiOrchestrationTest extends TestCase
                         'recommendation_query' => null,
                         'recommendation_category' => null,
                         'recommendation_occasion' => null,
-                        'resolved_query' => 'Physics',
-                        'resolved_queries' => ['Physics', 'Mathematics'],
+                        'resolved_query' => 'Zaza Gomarteli',
+                        'resolved_queries' => ['Zaza Gomarteli', 'Tariel Kharkhelauri'],
                         'referenced_product_id' => null,
                         'resolved_category' => null,
                         'catalog_match_scope' => 'entity_family',
@@ -1158,7 +1158,7 @@ class OpenAiOrchestrationTest extends TestCase
             return Http::response(['id' => 'multi-subject-final', 'output' => [[
                 'type' => 'message',
                 'content' => [['type' => 'output_text', 'text' => json_encode([
-                    'text' => 'I found options for both requested subjects.',
+                    'text' => 'I found poems by both requested authors.',
                     'intent' => 'discovery',
                     'confidence' => .99,
                     'handoff' => false,
@@ -1175,22 +1175,25 @@ class OpenAiOrchestrationTest extends TestCase
 
         $reply = app(SalesAgentService::class)->reply(
             $agent,
-            'Show me books about physics and mathematics.',
+            'Do you have poems by Zaza Gomarteli and Tariel Kharkhelauri?',
             $conversation,
         );
 
         $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
         $searchCalls = collect($run->tools_used)->where('name', 'search_products')->values();
-        $this->assertSame(['Physics', 'Mathematics'], $searchCalls->pluck('arguments.query')->all());
+        $this->assertSame(['Zaza Gomarteli', 'Tariel Kharkhelauri'], $searchCalls->pluck('arguments.query')->all());
         $this->assertTrue($searchCalls->every(fn (array $call): bool => data_get($call, 'arguments._entity_family_match') === true));
         $this->assertSame([$physics->id, $mathematics->id], collect($reply['products'])->pluck('id')->all());
-        $this->assertSame(['Physics', 'Mathematics'], data_get($conversation->fresh()->context, 'active_catalog_scope.queries'));
+        $this->assertSame(['Zaza Gomarteli', 'Tariel Kharkhelauri'], data_get($conversation->fresh()->context, 'active_catalog_scope.queries'));
 
         $contextRequest = Http::recorded()->map(fn ($pair) => $pair[0])->first(
             fn ($request): bool => data_get($request->data(), 'text.format.name') === 'catalog_follow_up',
         );
         $this->assertNotNull($contextRequest);
-        $this->assertStringContainsString('two subjects must produce two resolved_queries', (string) $contextRequest->data()['instructions']);
+        $this->assertSame(
+            'One stable search target per independently requested product, person, author, creator, brand, series, category, subject, theme, or attribute. Never merge multiple named targets into one entry.',
+            data_get($contextRequest->data(), 'text.format.schema.properties.resolved_queries.description'),
+        );
         $answerRequest = Http::recorded()->map(fn ($pair) => $pair[0])->first(
             fn ($request): bool => data_get($request->data(), 'text.format.name') === 'sales_reply',
         );
@@ -3683,6 +3686,69 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertSame(1, $conversation->messages()->where('role', 'customer')->count());
         $this->assertNotNull($conversation->fresh()->handoff_reason);
         $this->assertContains('public_comment_catalog_review', collect(AgentRun::latest('id')->firstOrFail()->tools_used)->pluck('name')->all());
+    }
+
+    public function test_empty_broad_social_catalog_search_goes_to_human_without_sending_a_robotic_reply(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'facebook-multiple-authors-empty',
+            'status' => 'ai',
+            'channel' => 'facebook',
+        ]);
+        config(['services.openai.key' => 'test-key', 'services.openai.hybrid_enabled' => false]);
+
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'social-authors-context', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'is_existing_order_request' => false, 'existing_order_request_evidence' => null,
+                    'is_delivery_request' => false, 'delivery_request_type' => 'none',
+                    'is_human_request' => false, 'human_request_evidence' => null,
+                    'requested_discount_percent' => null, 'discount_request_evidence' => null,
+                    'is_business_knowledge_request' => false, 'knowledge_query' => null, 'knowledge_scope' => null,
+                    'is_catalog_follow_up' => true, 'catalog_scope_action' => 'replace',
+                    'recommendation_scope' => 'none', 'recommendation_query' => null,
+                    'recommendation_category' => null, 'recommendation_occasion' => null,
+                    'resolved_query' => 'Author One', 'resolved_queries' => ['Author One', 'Author Two'],
+                    'referenced_product_id' => null, 'resolved_category' => null,
+                    'product_language' => null, 'catalog_match_scope' => 'entity_family',
+                    'exclude_product_ids' => [], 'expects_complete_set' => false,
+                ])]],
+            ]], 'usage' => []])
+            ->push(['id' => 'social-authors-search', 'output' => [[
+                'type' => 'function_call', 'name' => 'search_products', 'call_id' => 'social-authors-call',
+                'arguments' => json_encode([
+                    'query' => 'Author One', 'category' => null, 'language' => null,
+                    'match_scope' => 'entity_family', 'max_price' => null, 'exclude_product_ids' => [],
+                ]),
+            ]], 'usage' => []])
+            ->push(['id' => 'social-authors-draft', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'I could not verify this category right now.',
+                    'intent' => 'discovery', 'confidence' => 1, 'handoff' => false,
+                    'escalation_reason' => null, 'product_ids' => [], 'sources' => [],
+                    'factual_claims' => [],
+                ])]],
+            ]], 'usage' => []]);
+
+        $result = app(ConversationEngine::class)->handle(
+            $agent,
+            'Do you have poems by Author One and Author Two?',
+            'facebook',
+            'facebook-multiple-authors-empty',
+            'facebook-multiple-authors-empty-1',
+        );
+
+        $this->assertTrue($result['handoff']);
+        $this->assertNull($result['text']);
+        $this->assertArrayNotHasKey('message_id', $result);
+        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame('high', $conversation->fresh()->priority);
+        $this->assertSame(0, $conversation->messages()->where('role', 'assistant')->count());
+        $this->assertSame(1, $conversation->messages()->where('role', 'customer')->count());
+        $this->assertContains('direct_social_catalog_review', collect(AgentRun::latest('id')->firstOrFail()->tools_used)->pluck('name')->all());
     }
 
     public function test_any_public_comment_handoff_never_creates_an_assistant_message(): void
