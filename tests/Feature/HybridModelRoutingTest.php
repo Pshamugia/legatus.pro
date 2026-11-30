@@ -552,6 +552,124 @@ class HybridModelRoutingTest extends TestCase
         $this->assertSame('gpt-5.6-luna', $models[array_key_last($models)]);
     }
 
+    public function test_new_exact_social_lookup_is_re_resolved_before_an_empty_result_can_trigger_handoff(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->update([
+            'settings' => array_merge($agent->settings ?? [], [
+                'catalog_search_url' => 'https://chapter.test/search?q={query}',
+            ]),
+        ]);
+        $agent->products()->update(['is_active' => false]);
+        $product = $agent->products()->create([
+            'name' => 'Artistic Flowers',
+            'search_text' => 'Artistic Flowers Galaktion Tabidze poetry collection',
+            'price' => 20,
+            'stock' => 4,
+            'is_active' => true,
+            'metadata' => ['author' => 'Galaktion Tabidze'],
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'new-noisy-exact-social-lookup',
+            'status' => 'ai',
+            'channel' => 'facebook',
+        ]);
+        $this->enableHybridCanary();
+
+        Http::fake(function ($request) use ($product) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'social_turn_gate') {
+                return Http::response([
+                    'id' => 'social-turn-needs-reply',
+                    'output' => [[
+                        'type' => 'message',
+                        'content' => [['type' => 'output_text', 'text' => json_encode(['silent' => false])]],
+                    ]],
+                    'usage' => [],
+                ]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                $isSol = $request->data()['model'] === 'gpt-5.6-sol';
+
+                return Http::response([
+                    'id' => $isSol ? 'sol-clean-title-resolution' : 'luna-noisy-title-resolution',
+                    'output' => [[
+                        'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                            'is_existing_order_request' => false,
+                            'existing_order_request_evidence' => null,
+                            'is_delivery_request' => false,
+                            'delivery_request_type' => 'none',
+                            'is_human_request' => false,
+                            'human_request_evidence' => null,
+                            'requested_discount_percent' => null,
+                            'discount_request_evidence' => null,
+                            'is_business_knowledge_request' => false,
+                            'knowledge_query' => null,
+                            'knowledge_scope' => null,
+                            'is_catalog_follow_up' => true,
+                            'catalog_scope_action' => 'replace',
+                            'recommendation_scope' => 'none',
+                            'recommendation_query' => null,
+                            'recommendation_category' => null,
+                            'recommendation_occasion' => null,
+                            'resolved_query' => $isSol ? 'Artistic Flowers' : 'skull Artistic Flowers edition',
+                            'resolved_queries' => [$isSol ? 'Artistic Flowers' : 'skull Artistic Flowers edition'],
+                            'referenced_product_id' => null,
+                            'resolved_category' => null,
+                            'product_language' => null,
+                            'catalog_match_scope' => 'exact_identity',
+                            'exclude_product_ids' => [],
+                            'expects_complete_set' => false,
+                        ])]]],
+                    ],
+                    'usage' => [],
+                ]);
+            }
+
+            return Http::response($this->strictResponse(
+                'new-exact-social-final',
+                'Artistic Flowers is in stock.',
+                [],
+                [$product->id],
+                [[
+                    'type' => 'stock', 'product_id' => $product->id,
+                    'amount' => null, 'quantity' => 4, 'reference' => null,
+                ]],
+            ));
+        });
+
+        $reply = app(SalesAgentService::class)->reply(
+            $agent,
+            'I want the skull Artistic Flowers edition.',
+            $conversation,
+        );
+
+        $requests = $this->responseRequests();
+        $this->assertSame(
+            ['gpt-5.6-luna', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-5.6-sol'],
+            $requests->map(fn ($request) => $request->data()['model'])->all(),
+            json_encode($requests->map(fn ($request) => [
+                'model' => data_get($request->data(), 'model'),
+                'format' => data_get($request->data(), 'text.format.name'),
+            ])->all(), JSON_UNESCAPED_SLASHES),
+        );
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $searches = collect($run->tools_used)->where('name', 'search_products')->values();
+        $this->assertSame(
+            ['Artistic Flowers'],
+            $searches->pluck('arguments.query')->all(),
+            json_encode($run->tools_used, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+        $this->assertSame([$product->id], $searches->pluck('result.products')->flatten(1)->pluck('id')->all());
+        $this->assertContains('semantic_resolution_fallback', $reply['tools_used']);
+        $this->assertSame([$product->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame('ai', $conversation->fresh()->status);
+    }
+
     public function test_empty_combined_multi_author_query_is_re_resolved_and_searched_per_author(): void
     {
         $this->seed();

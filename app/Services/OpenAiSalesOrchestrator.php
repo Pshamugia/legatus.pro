@@ -288,8 +288,7 @@ class OpenAiSalesOrchestrator
                         ])->all(),
                     ];
                 $needsExactReresolution = $matchScope === 'exact_identity'
-                    && $explicitNameIdentity === null
-                    && in_array($catalogContext['catalog_scope_action'] ?? 'replace', ['continue', 'refine'], true);
+                    && $explicitNameIdentity === null;
                 $needsMultiTargetReresolution = $matchScope === 'entity_family'
                     && $resolvedQueries->count() === 1;
                 if (($needsExactReresolution || $needsMultiTargetReresolution)
