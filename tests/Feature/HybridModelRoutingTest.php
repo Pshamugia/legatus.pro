@@ -670,6 +670,128 @@ class HybridModelRoutingTest extends TestCase
         $this->assertSame('ai', $conversation->fresh()->status);
     }
 
+    public function test_single_active_product_cannot_be_replaced_by_an_unrelated_follow_up_interpretation(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->update([
+            'settings' => array_merge($agent->settings ?? [], [
+                'catalog_search_url' => 'https://chapter.test/search?q={query}',
+            ]),
+        ]);
+        $agent->products()->update(['is_active' => false]);
+        $product = $agent->products()->create([
+            'name' => 'Medical Wisdom of the Bible',
+            'search_text' => 'Medical Wisdom of the Bible Russell Thomson',
+            'description' => 'A medical study of biblical texts.',
+            'price' => 7,
+            'stock' => 1,
+            'is_active' => true,
+            'metadata' => ['author' => 'Russell Thomson'],
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'single-product-context-continuity',
+            'status' => 'ai',
+            'channel' => 'widget',
+            'context' => [
+                'last_catalog_product_ids' => [$product->id],
+                'active_catalog_scope' => [
+                    'tool' => 'search_products',
+                    'query' => $product->name,
+                    'queries' => [$product->name],
+                    'catalog_match_scope' => 'exact_identity',
+                    'shown_product_ids' => [$product->id],
+                ],
+            ],
+        ]);
+        $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => "{$product->name} is available. Would you like to buy it?",
+            'metadata' => ['products' => [['id' => $product->id, 'name' => $product->name]]],
+        ]);
+        $conversation->messages()->create(['role' => 'customer', 'content' => 'Yes, I want to buy it.']);
+        $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => "You can open the {$product->name} product card and complete checkout.",
+            'metadata' => ['products' => [['id' => $product->id, 'name' => $product->name]]],
+        ]);
+        $this->enableHybridCanary();
+
+        Http::fake(function ($request) use ($product) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                $isSol = $request->data()['model'] === 'gpt-5.6-sol';
+
+                return Http::response([
+                    'id' => $isSol ? 'sol-context-continuity' : 'luna-context-drift',
+                    'output' => [[
+                        'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                            'is_existing_order_request' => false,
+                            'existing_order_request_evidence' => null,
+                            'is_delivery_request' => false,
+                            'delivery_request_type' => 'none',
+                            'is_human_request' => false,
+                            'human_request_evidence' => null,
+                            'requested_discount_percent' => null,
+                            'discount_request_evidence' => null,
+                            'is_business_knowledge_request' => false,
+                            'knowledge_query' => null,
+                            'knowledge_scope' => null,
+                            'is_catalog_follow_up' => $isSol,
+                            'catalog_scope_action' => $isSol ? 'continue' : 'replace',
+                            'recommendation_scope' => $isSol ? 'none' : 'broad',
+                            'recommendation_query' => null,
+                            'recommendation_category' => null,
+                            'recommendation_occasion' => $isSol ? null : 'old books',
+                            'resolved_query' => $isSol ? $product->name : null,
+                            'resolved_queries' => $isSol ? [$product->name] : [],
+                            'referenced_product_id' => $isSol ? $product->id : null,
+                            'resolved_category' => null,
+                            'product_language' => null,
+                            'catalog_match_scope' => $isSol ? 'exact_identity' : 'entity_family',
+                            'exclude_product_ids' => [],
+                            'expects_complete_set' => false,
+                        ])]]],
+                    ],
+                    'usage' => [],
+                ]);
+            }
+
+            return Http::response($this->strictResponse(
+                'context-continuity-final',
+                "The catalog details for {$product->name} do not specify whether this copy is old.",
+                [],
+                [$product->id],
+                [[
+                    'type' => 'product', 'product_id' => $product->id,
+                    'amount' => null, 'quantity' => null, 'reference' => null,
+                ]],
+            ));
+        });
+
+        $reply = app(SalesAgentService::class)->reply(
+            $agent,
+            'But is this an old book?',
+            $conversation,
+        );
+
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $tools = collect($run->tools_used);
+        $this->assertContains('semantic_context_continuity_audit', $tools->pluck('name')->all());
+        $this->assertNotContains('recommend_products', $tools->pluck('name')->all());
+        $this->assertSame(
+            [$product->name],
+            $tools->where('name', 'search_products')->pluck('arguments.query')->all(),
+            json_encode($run->tools_used, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+        $this->assertSame([$product->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertStringContainsString($product->name, $reply['text']);
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame('ai', $conversation->fresh()->status);
+    }
+
     public function test_empty_combined_multi_author_query_is_re_resolved_and_searched_per_author(): void
     {
         $this->seed();

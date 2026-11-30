@@ -80,6 +80,32 @@ class OpenAiSalesOrchestrator
             $outputTokens,
             $modelUsage,
         );
+        if ($this->needsCatalogContinuityAudit($conversation, $catalogContext, $primaryModel)) {
+            $auditedContext = $this->resolveCatalogFollowUp(
+                $agent,
+                $conversation,
+                $message,
+                $this->fallbackModel(),
+                $deadline,
+                $inputTokens,
+                $outputTokens,
+                $modelUsage,
+                true,
+            );
+            $used[] = ['name' => 'semantic_context_continuity_audit', 'arguments' => [], 'result' => [
+                'ok' => is_array($auditedContext),
+                'model' => $this->fallbackModel(),
+                'reason' => 'single_active_product_scope_change',
+            ]];
+            if (is_array($auditedContext)) {
+                // A single sampling decision cannot silently replace the one
+                // product that the customer is actively discussing. For a
+                // possible scope change, the stronger semantic pass becomes
+                // authoritative before any catalog or recommendation tool can
+                // expand the candidate set.
+                $catalogContext = $auditedContext;
+            }
+        }
         $catalogContext = $this->mergeActiveCatalogScope($conversation, $catalogContext);
         $salesBoundary = $this->containsExplicitPercentage($message)
             ? $this->resolveHighImpactSalesBoundary(
@@ -2823,6 +2849,38 @@ class OpenAiSalesOrchestrator
         }
 
         return $resolved;
+    }
+
+    private function needsCatalogContinuityAudit(
+        Conversation $conversation,
+        ?array $resolved,
+        string $primaryModel,
+    ): bool {
+        if (! is_array($resolved) || ! $this->fallbackAvailable($primaryModel)) {
+            return false;
+        }
+
+        $activeScope = data_get($conversation->context, 'active_catalog_scope');
+        $recentProductIds = $this->recentCatalogProductIds($conversation)->take(2);
+        if (! is_array($activeScope)
+            || ($activeScope['catalog_match_scope'] ?? null) !== 'exact_identity'
+            || $recentProductIds->count() !== 1) {
+            return false;
+        }
+
+        $activeProductId = (int) $recentProductIds->first();
+        if ((int) ($resolved['referenced_product_id'] ?? 0) === $activeProductId) {
+            return false;
+        }
+
+        $action = (string) ($resolved['catalog_scope_action'] ?? 'replace');
+        $recommendationScope = (string) ($resolved['recommendation_scope'] ?? 'none');
+        $matchScope = (string) ($resolved['catalog_match_scope'] ?? 'exact_identity');
+
+        return in_array($action, ['replace', 'refine'], true)
+            || $recommendationScope !== 'none'
+            || (($resolved['is_catalog_follow_up'] ?? false) === true
+                && $matchScope !== 'exact_identity');
     }
 
     private function knowledgeScope(Agent $agent, mixed $requestedScope): string
