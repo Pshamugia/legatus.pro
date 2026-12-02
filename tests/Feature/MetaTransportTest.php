@@ -599,6 +599,88 @@ class MetaTransportTest extends TestCase
         $this->assertSame('Verified Product. https://shop.example/products/verified', data_get($context, 'comment_post_caption'));
     }
 
+    public function test_external_facebook_post_url_supplies_verified_product_context_for_purchase_comment(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-external-product-comment');
+        $product = $connection->agent->products()->create([
+            'name' => 'External Post Product',
+            'description' => 'Verified description.',
+            'price' => 25,
+            'stock' => 3,
+            'is_active' => true,
+            'metadata' => ['product_url' => 'https://shop.example/products/external-product'],
+        ]);
+        $inbound = $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'external-product-comment',
+            'provider_sender_id' => 'external-product-commenter',
+            'provider_recipient_id' => 'page-external-product-comment',
+            'message_type' => 'comment',
+            'status' => 'received',
+            'payload' => [
+                'text' => 'I would like to purchase it.',
+                'post_id' => 'page-external-product-comment_post-99',
+            ],
+            'received_at' => now(),
+        ]);
+        Http::fake([
+            'https://graph.facebook.test/v25.0/page-external-product-comment_post-99*' => Http::response([
+                'id' => 'page-external-product-comment_post-99',
+                'message' => 'Featured product: https://shop.example/products/external-product',
+                'permalink_url' => 'https://facebook.test/page/posts/99',
+            ]),
+        ]);
+
+        $gate = \Mockery::mock(PublicCommentGate::class);
+        $gate->shouldReceive('decide')->once()->andReturn([
+            'action' => 'review',
+            'reason' => 'The post product is not linked yet.',
+            'post_product_reference' => true,
+        ]);
+        $gate->shouldReceive('decide')->once()->withArgs(function ($text, $conversation) use ($product): bool {
+            return $text === 'I would like to purchase it.'
+                && data_get($conversation->context, 'comment_product_id') === $product->id
+                && data_get($conversation->context, 'last_catalog_product_ids') === [$product->id];
+        })->andReturn([
+            'action' => 'reply',
+            'reason' => 'Verified public purchase question.',
+            'post_product_reference' => true,
+        ]);
+        $engine = \Mockery::mock(ConversationEngine::class);
+        $engine->shouldReceive('handle')->once()->andReturnUsing(function ($agent, $text, $channel, $customerId, $requestId): array {
+            $conversation = $agent->conversations()->where('visitor_id', $customerId)->sole();
+            $customer = $conversation->messages()->create([
+                'role' => 'customer',
+                'content' => $text,
+                'request_id' => $requestId,
+            ]);
+
+            return [
+                'conversation_id' => $conversation->id,
+                'customer_message_id' => $customer->public_id,
+            ];
+        });
+
+        (new ProcessMetaInboundMessage($inbound->id))->handle(
+            $engine,
+            app(ChannelMessageDispatcher::class),
+            null,
+            $gate,
+            app(MetaGraphClient::class),
+        );
+
+        $conversation = $connection->agent->conversations()->sole();
+        $this->assertSame('ai', $conversation->status);
+        $this->assertSame($product->id, data_get($conversation->context, 'comment_product_id'));
+        $this->assertStringContainsString('https://shop.example/products/external-product', (string) data_get($conversation->context, 'comment_post_caption'));
+        $this->assertSame('processed', $inbound->fresh()->status);
+        Http::assertSent(fn ($request): bool => str_starts_with(
+            $request->url(),
+            'https://graph.facebook.test/v25.0/page-external-product-comment_post-99?',
+        ) && str_contains((string) $request['fields'], 'message'));
+    }
+
     public function test_reel_comment_uses_only_its_tenants_published_product_context(): void
     {
         Queue::fake();
@@ -1574,6 +1656,99 @@ class MetaTransportTest extends TestCase
             'text event first and text job first' => [false, true],
             'text event first and image job first' => [false, false],
         ];
+    }
+
+    public function test_image_job_waits_for_a_question_delivered_in_a_later_webhook(): void
+    {
+        Queue::fake();
+        $this->freezeTime();
+        $connection = $this->connection('facebook', 'page-delayed-split-image');
+        $product = $connection->agent->products()->create([
+            'name' => 'Verified catalog item',
+            'search_text' => 'Verified catalog item',
+            'price' => 14,
+            'stock' => 1,
+            'is_active' => true,
+        ]);
+        $imageUrl = 'https://scontent.xx.fbcdn.net/delayed-product.jpg';
+        $imageEvent = [
+            'object' => 'page',
+            'entry' => [[
+                'id' => 'page-delayed-split-image',
+                'messaging' => [[
+                    'sender' => ['id' => 'delayed-image-customer'],
+                    'recipient' => ['id' => 'page-delayed-split-image'],
+                    'timestamp' => now()->getTimestampMs(),
+                    'message' => [
+                        'mid' => 'delayed-image-mid',
+                        'attachments' => [['type' => 'image', 'payload' => ['url' => $imageUrl]]],
+                    ],
+                ]],
+            ]],
+        ];
+        $body = json_encode($imageEvent, JSON_UNESCAPED_SLASHES);
+        $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
+
+        $imageRecord = $connection->channelMessages()->where('message_type', 'attachment')->sole();
+        $matcher = \Mockery::mock(CustomerImageCatalogMatcher::class);
+        $matcher->shouldReceive('resolve')->once()->withArgs(
+            fn ($agent, $conversation, $url, $text): bool => $agent->is($connection->agent)
+                && $url === $imageUrl
+                && $text === 'Do you have this?',
+        )->andReturn([
+            'status' => 'available',
+            'text' => 'Yes, this exact product is available.',
+            'products' => [['id' => $product->id, 'name' => $product->name]],
+            'product_ids' => [$product->id],
+            'tools_used' => [],
+            'model' => 'test-vision',
+            'usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'requests' => 1],
+        ]);
+        $queuedJob = \Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+        $queuedJob->shouldReceive('release')->once()->with(15);
+        $firstAttempt = new ProcessMetaInboundMessage($imageRecord->id);
+        $firstAttempt->setJob($queuedJob);
+        $firstAttempt->handle(
+            app(ConversationEngine::class),
+            app(ChannelMessageDispatcher::class),
+            $matcher,
+        );
+        $this->assertSame('received', $imageRecord->fresh()->status);
+        $this->assertNull($imageRecord->fresh()->processed_at);
+
+        $this->travel(5)->seconds();
+        $textEvent = [
+            'object' => 'page',
+            'entry' => [[
+                'id' => 'page-delayed-split-image',
+                'messaging' => [[
+                    'sender' => ['id' => 'delayed-image-customer'],
+                    'recipient' => ['id' => 'page-delayed-split-image'],
+                    'timestamp' => now()->getTimestampMs(),
+                    'message' => ['mid' => 'delayed-question-mid', 'text' => 'Do you have this?'],
+                ]],
+            ]],
+        ];
+        $body = json_encode($textEvent, JSON_UNESCAPED_SLASHES);
+        $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
+
+        $this->travel(11)->seconds();
+        (new ProcessMetaInboundMessage($imageRecord->id))->handle(
+            app(ConversationEngine::class),
+            app(ChannelMessageDispatcher::class),
+            $matcher,
+        );
+
+        $textRecord = $connection->channelMessages()
+            ->where('direction', 'inbound')
+            ->where('message_type', 'text')
+            ->sole();
+        $conversation = $connection->conversations()->sole();
+        $this->assertSame('processed', $imageRecord->fresh()->status);
+        $this->assertSame('processed', $textRecord->fresh()->status);
+        $this->assertSame('Do you have this?', $conversation->messages()->where('role', 'customer')->latest('id')->firstOrFail()->content);
+        $this->assertSame('available', data_get($conversation->messages()->where('role', 'assistant')->sole()->metadata, 'image_recognition_status'));
+        $this->assertSame($product->id, data_get($conversation->context, 'last_catalog_product_ids.0'));
     }
 
     public function test_connect_route_uses_oauth_state_and_never_exposes_app_secret(): void

@@ -182,6 +182,21 @@ class MetaGraphClient
             ->json();
     }
 
+    public function postDetails(ChannelConnection $connection, string $postId): array
+    {
+        throw_unless($connection->isActive(), new \RuntimeException('The Meta channel connection is not active.'));
+        throw_if($postId === '', new \InvalidArgumentException('A Meta post ID is required.'));
+
+        $fields = $connection->provider === 'instagram'
+            ? 'id,caption,permalink'
+            : 'id,message,permalink_url,attachments{url,target{id,url},subattachments{url,target{id,url}}}';
+
+        return $this->authorizedRequest($connection->access_token)
+            ->get($this->url($postId), ['fields' => $fields])
+            ->throw()
+            ->json();
+    }
+
     public function publishFacebookPost(ChannelConnection $connection, string $message, string $link, ?string $imageUrl = null): array
     {
         throw_unless($connection->provider === 'facebook' && $connection->isActive(), new \RuntimeException('An active Facebook Page connection is required.'));

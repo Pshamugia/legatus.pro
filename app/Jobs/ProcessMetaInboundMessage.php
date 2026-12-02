@@ -157,7 +157,7 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
         }
 
         Cache::lock('meta-inbound:'.$connection->id.':'.hash('sha256', $senderId), 120)
-            ->block(20, function () use ($record, $connection, $senderId, $text, $engine, $dispatcher, $imageMatcher, $commentGate): void {
+            ->block(20, function () use ($record, $connection, $senderId, $text, $engine, $dispatcher, $imageMatcher, $commentGate, $meta): void {
                 $record->refresh();
                 if (in_array($record->status, ['processed', 'ignored'], true)) {
                     return;
@@ -169,6 +169,19 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                 // before an older message from the same customer is handled.
                 if ($this->hasEarlierPendingInbound($record)) {
                     $this->release(2);
+
+                    return;
+                }
+
+                // Meta can deliver a photo and its short question as separate
+                // webhook events. The controller already gives adjacent
+                // events a small coalescing delay, but the image event may
+                // still reach a worker first (including via reconciliation).
+                // Keep the encrypted media URL available for the rest of the
+                // bounded split-message window instead of processing and
+                // redacting it before the customer's question arrives.
+                if ($this->shouldWaitForSplitImageQuestion($record)) {
+                    $this->release(self::META_SPLIT_MEDIA_WINDOW_SECONDS);
 
                     return;
                 }
@@ -196,6 +209,18 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                         ->latest('id')
                         ->firstOrFail();
                     $decision = ($commentGate ?? app(PublicCommentGate::class))->decide($text, $conversation);
+                    if (($decision['post_product_reference'] ?? false) === true
+                        && (int) data_get($conversation->context, 'comment_product_id', 0) <= 0
+                        && $postId !== ''
+                        && $this->hydrateExternalCommentPost(
+                            $conversation,
+                            $connection,
+                            $postId,
+                            $meta ?? app(MetaGraphClient::class),
+                        )) {
+                        $conversation->refresh();
+                        $decision = ($commentGate ?? app(PublicCommentGate::class))->decide($text, $conversation);
+                    }
                     if ($decision['action'] !== 'reply') {
                         $this->finishCommentWithoutAutomaticReply($record, $conversation, $text, $decision);
 
@@ -277,6 +302,77 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                     'processed_at' => now(),
                 ]);
             });
+    }
+
+    private function hydrateExternalCommentPost(
+        Conversation $conversation,
+        ChannelConnection $connection,
+        string $postId,
+        MetaGraphClient $meta,
+    ): bool {
+        try {
+            $details = $meta->postDetails($connection, $postId);
+        } catch (\Throwable $exception) {
+            report($exception);
+
+            return false;
+        }
+
+        $caption = trim((string) ($connection->provider === 'instagram'
+            ? ($details['caption'] ?? '')
+            : ($details['message'] ?? '')));
+        $urls = $this->publicUrlsFromMetaPost($details, $caption);
+        if ($urls === []) {
+            return false;
+        }
+
+        $matchedProductIds = $connection->agent->customerProducts()
+            ->where('is_active', true)
+            ->get()
+            ->filter(fn ($product): bool => collect($urls)->contains(
+                fn (string $url): bool => $product->matchesPublicProductUrl($url),
+            ))
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values();
+        if ($matchedProductIds->count() !== 1) {
+            return false;
+        }
+
+        $productId = (int) $matchedProductIds->first();
+        $context = is_array($conversation->context) ? $conversation->context : [];
+        $context['comment_product_id'] = $productId;
+        $context['last_catalog_product_ids'] = [$productId];
+        if ($caption !== '') {
+            $context['comment_post_caption'] = Str::limit(PrivacyRedactor::text($caption), 1200, '');
+        }
+        $conversation->update(['context' => $context]);
+
+        return true;
+    }
+
+    /** @return list<string> */
+    private function publicUrlsFromMetaPost(array $details, string $caption): array
+    {
+        $values = [$caption];
+        array_walk_recursive($details, function ($value, $key) use (&$values): void {
+            if (is_string($value) && in_array((string) $key, ['url', 'permalink', 'permalink_url'], true)) {
+                $values[] = $value;
+            }
+        });
+
+        return collect($values)
+            ->flatMap(function (string $value): array {
+                preg_match_all("~https?://[^\\s<>\"']+~iu", html_entity_decode($value, ENT_QUOTES | ENT_HTML5), $matches);
+
+                return $matches[0] ?? [];
+            })
+            ->map(fn (string $url): string => rtrim($url, ".,;:!?…)]}»”'\""))
+            ->filter(fn (string $url): bool => filter_var($url, FILTER_VALIDATE_URL) !== false)
+            ->unique()
+            ->values()
+            ->all();
     }
 
     private function preserveCommentForHumanReview(
@@ -492,6 +588,22 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
         }
 
         return $hasUsableImage($following) ? $following : null;
+    }
+
+    private function shouldWaitForSplitImageQuestion(ChannelMessage $record): bool
+    {
+        if ($this->job === null
+            || $record->message_type !== 'attachment'
+            || trim((string) data_get($record->payload, 'text')) !== '[Customer sent an image.]'
+            || ! $record->created_at?->gt(now()->subSeconds(self::META_SPLIT_MEDIA_WINDOW_SECONDS))) {
+            return false;
+        }
+
+        $hasUsableImage = collect(data_get($record->payload, 'attachments', []))
+            ->contains(fn ($attachment): bool => data_get($attachment, 'type') === 'image'
+                && filled(data_get($attachment, 'url')));
+
+        return $hasUsableImage && $this->customerTextForImage($record) === null;
     }
 
     private function customerTextForImage(ChannelMessage $imageRecord): ?ChannelMessage

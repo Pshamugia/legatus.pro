@@ -9,15 +9,15 @@ use Illuminate\Support\Str;
 
 class PublicCommentGate
 {
-    /** @return array{action: 'reply'|'silent'|'review', reason: string} */
+    /** @return array{action: 'reply'|'silent'|'review', reason: string, post_product_reference?: bool} */
     public function decide(string $message, Conversation $conversation): array
     {
         if (! str_ends_with($conversation->channel, '_comment')) {
-            return ['action' => 'reply', 'reason' => 'Not a public comment conversation.'];
+            return ['action' => 'reply', 'reason' => 'Not a public comment conversation.', 'post_product_reference' => false];
         }
 
         if (! config('services.openai.key')) {
-            return ['action' => 'review', 'reason' => 'Public comment safety classification is unavailable.'];
+            return ['action' => 'review', 'reason' => 'Public comment safety classification is unavailable.', 'post_product_reference' => false];
         }
 
         $recent = $conversation->messages()
@@ -102,17 +102,22 @@ class PublicCommentGate
             if ($action === 'reply'
                 && $postReference
                 && (int) data_get($conversation->context, 'comment_product_id', 0) <= 0) {
-                return ['action' => 'review', 'reason' => 'The comment refers to a post product that is not linked to a verified catalog item.'];
+                return [
+                    'action' => 'review',
+                    'reason' => 'The comment refers to a post product that is not linked to a verified catalog item.',
+                    'post_product_reference' => true,
+                ];
             }
 
             return [
                 'action' => $action,
                 'reason' => PrivacyRedactor::text(Str::limit((string) data_get($decision, 'reason'), 240)),
+                'post_product_reference' => $postReference,
             ];
         } catch (\Throwable $exception) {
             report($exception);
 
-            return ['action' => 'review', 'reason' => 'Public comment safety classification failed safely.'];
+            return ['action' => 'review', 'reason' => 'Public comment safety classification failed safely.', 'post_product_reference' => false];
         }
     }
 }
