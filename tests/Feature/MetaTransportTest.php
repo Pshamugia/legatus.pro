@@ -426,6 +426,35 @@ class MetaTransportTest extends TestCase
         Queue::assertPushed(ProcessMetaInboundMessage::class, fn ($job): bool => $job->channelMessageId === $message->id);
     }
 
+    public function test_boosted_instagram_comment_uses_the_original_media_id(): void
+    {
+        Queue::fake();
+        $this->connection('instagram', 'ig-boosted-comments');
+        $payload = ['object' => 'instagram', 'entry' => [[
+            'id' => 'ig-boosted-comments',
+            'changes' => [[
+                'field' => 'comments',
+                'value' => [
+                    'id' => 'boosted-comment-1',
+                    'text' => 'Do you have The Prince and what does it cost?',
+                    'from' => ['id' => 'ig-commenter', 'username' => 'reader'],
+                    'media' => [
+                        'id' => 'ad-media-99',
+                        'original_media_id' => 'organic-media-42',
+                        'ad_id' => 'ad-77',
+                    ],
+                ],
+            ]],
+        ]]];
+        $body = json_encode($payload, JSON_UNESCAPED_SLASHES);
+
+        $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
+
+        $message = ChannelMessage::query()->sole();
+        $this->assertSame('organic-media-42', data_get($message->payload, 'post_id'));
+        Queue::assertPushed(ProcessMetaInboundMessage::class, fn ($job): bool => $job->channelMessageId === $message->id);
+    }
+
     public function test_comment_job_uses_linked_post_product_context_and_queues_a_public_reply(): void
     {
         Queue::fake();
@@ -808,6 +837,8 @@ class MetaTransportTest extends TestCase
                     'text' => json_encode([
                         'action' => 'review', 'reason' => 'Customer-specific order issue.',
                         'post_product_reference' => false, 'post_product_reference_evidence' => null,
+                        'independent_catalog_request' => false, 'independent_catalog_request_evidence' => null,
+                        'requires_human_review' => true,
                     ]),
                 ]],
             ]],
@@ -835,6 +866,51 @@ class MetaTransportTest extends TestCase
         });
     }
 
+    public function test_named_catalog_request_is_not_handed_off_only_because_the_post_is_unlinked(): void
+    {
+        config()->set('services.openai.key', 'test-key');
+        $comment = 'Do you have Niccolo Machiavelli The Prince and what does it cost?';
+        Http::fake(['api.openai.com/*' => Http::response([
+            'output' => [[
+                'type' => 'message',
+                'content' => [[
+                    'type' => 'output_text',
+                    'text' => json_encode([
+                        // Reproduce the unsafe model decision observed in production.
+                        'action' => 'review',
+                        'reason' => 'No verified linked product is available.',
+                        'post_product_reference' => false,
+                        'post_product_reference_evidence' => null,
+                        'independent_catalog_request' => true,
+                        'independent_catalog_request_evidence' => 'Niccolo Machiavelli The Prince',
+                        'requires_human_review' => false,
+                    ]),
+                ]],
+            ]],
+        ])]);
+        $connection = $this->connection('instagram', 'ig-named-product-comment');
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'named-product-commenter',
+            'channel' => 'instagram_comment',
+            'status' => 'ai',
+            'context' => [
+                'source_type' => 'social_comment',
+                'reply_mode' => 'public_comment',
+                'post_id' => 'unlinked-ad-media',
+            ],
+        ]);
+
+        $decision = app(PublicCommentGate::class)->decide($comment, $conversation);
+
+        $this->assertSame('reply', $decision['action']);
+        $this->assertFalse($decision['post_product_reference']);
+        Http::assertSent(fn ($request): bool => str_contains(
+            (string) data_get($request->data(), 'instructions'),
+            'lack of a linked_product_id is never a reason for human review',
+        ));
+    }
+
     public function test_comment_about_the_posts_product_requires_a_verified_post_link_before_any_catalog_search(): void
     {
         config()->set('services.openai.key', 'test-key');
@@ -849,6 +925,9 @@ class MetaTransportTest extends TestCase
                         'action' => 'reply', 'reason' => 'Public product question.',
                         'post_product_reference' => true,
                         'post_product_reference_evidence' => $evidence,
+                        'independent_catalog_request' => false,
+                        'independent_catalog_request_evidence' => null,
+                        'requires_human_review' => false,
                     ]),
                 ]],
             ]],
@@ -886,6 +965,9 @@ class MetaTransportTest extends TestCase
                         'action' => 'reply', 'reason' => 'Public product question.',
                         'post_product_reference' => true,
                         'post_product_reference_evidence' => 'წიგნის ფასი დაწერეთ',
+                        'independent_catalog_request' => false,
+                        'independent_catalog_request_evidence' => null,
+                        'requires_human_review' => false,
                     ]),
                 ]],
             ]],

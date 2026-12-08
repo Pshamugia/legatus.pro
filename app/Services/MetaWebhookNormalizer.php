@@ -94,7 +94,13 @@ class MetaWebhookNormalizer
             $text = trim((string) ($value['text'] ?? ''));
             $senderId = (string) data_get($value, 'from.id', '');
             $senderName = trim((string) (data_get($value, 'from.username') ?: data_get($value, 'from.name', '')));
-            $postId = (string) (data_get($value, 'media.id') ?: ($value['media_id'] ?? ''));
+            // Boosted Instagram posts and ad posts use a separate ad-media ID.
+            // Meta includes original_media_id so the comment can still be
+            // connected to the organic post and its verified product context.
+            $postId = (string) (data_get($value, 'media.original_media_id')
+                ?: ($value['original_media_id'] ?? null)
+                ?: data_get($value, 'media.id')
+                ?: ($value['media_id'] ?? ''));
             $timestamp = is_string($value['timestamp'] ?? null)
                 ? (string) $value['timestamp']
                 : $this->timestamp($value['timestamp'] ?? null);
