@@ -40,12 +40,17 @@ class SendMetaMessage implements ShouldBeUnique, ShouldQueue
     public function handle(MetaGraphClient $meta): void
     {
         Cache::lock('meta-outbound:'.$this->channelMessageId, 60)->block(10, function () use ($meta): void {
-            $record = ChannelMessage::query()->with(['connection', 'conversation'])->find($this->channelMessageId);
+            $record = ChannelMessage::query()->with(['connection', 'conversation', 'message'])->find($this->channelMessageId);
             if (! $record || in_array($record->status, ['sent', 'delivered', 'read', 'delivery_unknown', 'failed', 'ignored'], true)) {
                 return;
             }
 
-            if (data_get($record->payload, 'role') === 'assistant' && $record->conversation?->status !== 'ai') {
+            $automaticHandoffReply = data_get($record->message?->metadata, 'automatic_handoff') === 'image_recognition'
+                && $record->conversation?->status === 'human'
+                && blank($record->conversation?->assigned_to);
+            if (data_get($record->payload, 'role') === 'assistant'
+                && $record->conversation?->status !== 'ai'
+                && ! $automaticHandoffReply) {
                 $record->update([
                     'status' => 'ignored',
                     'failure_reason' => 'AI reply suppressed because a human operator controls the conversation.',

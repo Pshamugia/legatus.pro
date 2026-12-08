@@ -147,7 +147,7 @@ class MetaWebhookController extends Controller
             // worker decides that the text is an independent request.
             ProcessMetaInboundMessage::dispatch($message->id)
                 ->onQueue('channels')
-                ->delay(now()->addSeconds(3))
+                ->delay(now()->addSeconds(ProcessMetaInboundMessage::META_SPLIT_MEDIA_WINDOW_SECONDS))
                 ->afterCommit();
         }
     }

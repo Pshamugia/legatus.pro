@@ -31,7 +31,7 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    private const META_SPLIT_MEDIA_WINDOW_SECONDS = 15;
+    public const META_SPLIT_MEDIA_WINDOW_SECONDS = 15;
 
     public const TIMEOUT_SECONDS = 150;
 
@@ -729,6 +729,12 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
 
         if (in_array($result['status'], ['failed', 'uncertain'], true) && $connection->agent->humanHandoffEnabled()) {
             $failed = $result['status'] === 'failed';
+            $context = is_array($conversation->context) ? $conversation->context : [];
+            $context['automatic_handoff'] = [
+                'type' => 'image_recognition',
+                'source_message_id' => $customer->id,
+                'status' => $result['status'],
+            ];
             $conversation->update([
                 'status' => 'human',
                 'priority' => 'high',
@@ -740,6 +746,7 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                     : 'The customer asked about a product photo. The image lookup could not verify product identity or inventory. Review the photo and business catalog before answering.',
                 'suggested_reply' => 'Review the customer photo and check the product in this business catalog before replying.',
                 'outcome' => 'human_handoff',
+                'context' => $context,
             ]);
             $result['text'] .= (preg_match('/[\x{10A0}-\x{10FF}]/u', (string) $result['text']) === 1)
                 ? ' საუბარს ოპერატორს გადავცემ, რომ გადაამოწმოს.'
@@ -755,6 +762,12 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                 'image_recognition_status' => $result['status'],
                 'image_recognition_model' => $result['model'] ?? null,
                 'image_recognition_failed' => $result['status'] === 'failed',
+                'handoff' => in_array($result['status'], ['failed', 'uncertain'], true)
+                    && $connection->agent->humanHandoffEnabled(),
+                'automatic_handoff' => in_array($result['status'], ['failed', 'uncertain'], true)
+                    && $connection->agent->humanHandoffEnabled()
+                        ? 'image_recognition'
+                        : null,
             ]],
         );
         $productIds = collect($result['product_ids'] ?? [])->map(fn ($id): int => (int) $id)->filter()->unique()->values();

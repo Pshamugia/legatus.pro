@@ -94,7 +94,7 @@ class MetaTransportTest extends TestCase
         $this->assertStringNotContainsString('რა ღირს', $storedPayload);
         $this->assertSame('რა ღირს?', ChannelMessage::query()->firstOrFail()->payload['text']);
         Queue::assertPushed(ProcessMetaInboundMessage::class, fn ($job): bool => $job->delay instanceof \DateTimeInterface
-            && $job->delay->getTimestamp() >= now()->addSeconds(2)->getTimestamp());
+            && $job->delay->getTimestamp() >= now()->addSeconds(14)->getTimestamp());
         Queue::assertPushed(ProcessMetaInboundMessage::class, 1);
         $this->assertNotNull($connection->fresh()->last_webhook_at);
     }
@@ -170,6 +170,41 @@ class MetaTransportTest extends TestCase
         $this->assertSame('ignored', $delivery->fresh()->status);
         $this->assertStringContainsString('human operator controls', $delivery->fresh()->failure_reason);
         Http::assertNothingSent();
+    }
+
+    public function test_automatic_image_handoff_reply_is_delivered_before_operator_takeover(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-image-handoff-reply');
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'meta-image-handoff-reply',
+            'external_thread_id' => 'customer-image-handoff-reply',
+            'channel' => 'facebook',
+            'status' => 'human',
+            'assigned_to' => null,
+        ]);
+        $assistant = $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => 'I could not verify the photo, so an operator will check it.',
+            'metadata' => [
+                'handoff' => true,
+                'automatic_handoff' => 'image_recognition',
+            ],
+        ]);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        Http::fake([
+            'https://graph.facebook.test/*' => Http::response([
+                'recipient_id' => 'customer-image-handoff-reply',
+                'message_id' => 'mid.image.handoff.reply',
+            ]),
+        ]);
+
+        (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
+
+        $this->assertSame('sent', $delivery->fresh()->status);
+        $this->assertSame('mid.image.handoff.reply', $delivery->fresh()->provider_message_id);
+        Http::assertSentCount(1);
     }
 
     public function test_instagram_webhook_and_send_support_the_linked_facebook_page_id(): void

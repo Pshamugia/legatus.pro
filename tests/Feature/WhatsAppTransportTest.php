@@ -115,6 +115,50 @@ class WhatsAppTransportTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_automatic_image_handoff_reply_is_delivered_on_whatsapp(): void
+    {
+        Queue::fake();
+        $connection = $this->connection();
+        $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'wamid.in.image-handoff',
+            'provider_sender_id' => '995555111222',
+            'provider_recipient_id' => 'phone-123',
+            'message_type' => 'attachment',
+            'status' => 'processed',
+            'payload' => ['content_removed' => true],
+            'received_at' => now(),
+        ]);
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'whatsapp-image-handoff',
+            'external_thread_id' => '995555111222',
+            'channel' => 'whatsapp',
+            'status' => 'human',
+            'assigned_to' => null,
+        ]);
+        $assistant = $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => 'I could not verify the photo, so an operator will check it.',
+            'metadata' => [
+                'handoff' => true,
+                'automatic_handoff' => 'image_recognition',
+            ],
+        ]);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        Http::fake([
+            'https://graph.whatsapp.test/*' => Http::response([
+                'messages' => [['id' => 'wamid.out.image-handoff']],
+            ]),
+        ]);
+
+        (new SendWhatsAppMessage($delivery->id))->handle(app(WhatsAppCloudClient::class));
+
+        $this->assertSame('sent', $delivery->fresh()->status);
+        $this->assertSame('wamid.out.image-handoff', $delivery->fresh()->provider_message_id);
+        Http::assertSentCount(1);
+    }
+
     public function test_free_form_reply_fails_closed_outside_twenty_four_hour_window(): void
     {
         Queue::fake();

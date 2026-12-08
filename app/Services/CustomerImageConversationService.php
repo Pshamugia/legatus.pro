@@ -105,6 +105,12 @@ class CustomerImageConversationService
         $status = (string) ($result['status'] ?? 'failed');
         $handoff = in_array($status, ['failed', 'uncertain'], true) && $agent->humanHandoffEnabled();
         if ($handoff) {
+            $context = is_array($conversation->context) ? $conversation->context : [];
+            $context['automatic_handoff'] = [
+                'type' => 'image_recognition',
+                'source_message_id' => $customer->id,
+                'status' => $status,
+            ];
             $conversation->update([
                 'status' => 'human',
                 'priority' => 'high',
@@ -114,6 +120,7 @@ class CustomerImageConversationService
                 'handoff_summary' => 'Review the customer photo and verify the product against this business catalog before answering.',
                 'suggested_reply' => 'Check the photographed product and its live stock before replying to the customer.',
                 'outcome' => 'human_handoff',
+                'context' => $context,
             ]);
             $result['text'] .= preg_match('/[\x{10A0}-\x{10FF}]/u', (string) $result['text']) === 1
                 ? ' საუბარს ოპერატორს გადავცემ, რომ გადაამოწმოს.'
@@ -133,6 +140,7 @@ class CustomerImageConversationService
                 'image_recognition_model' => $result['model'] ?? null,
                 'image_recognition_failed' => $status === 'failed',
                 'handoff' => $handoff,
+                'automatic_handoff' => $handoff ? 'image_recognition' : null,
                 'request_id' => $requestId,
             ],
         ]);

@@ -91,10 +91,23 @@ class ConversationEngine
             }
         }
 
+        $context = is_array($conversation->context) ? $conversation->context : [];
+        $automaticImageHandoff = $conversation->status === 'human'
+            && blank($conversation->assigned_to)
+            && data_get($context, 'automatic_handoff.type') === 'image_recognition'
+            && (int) data_get($context, 'automatic_handoff.source_message_id') > 0
+            && $customerMessage->id > (int) data_get($context, 'automatic_handoff.source_message_id')
+            && ! $conversation->messages()
+                ->where('role', 'human')
+                ->where('id', '>', (int) data_get($context, 'automatic_handoff.source_message_id'))
+                ->exists();
         $automaticMetaPause = $conversation->status === 'human'
             && $conversation->assigned_to === 'Meta inbox'
             && ! $conversation->messages()->where('role', 'human')->exists();
-        if ($automaticMetaPause) {
+        if ($automaticMetaPause || $automaticImageHandoff) {
+            if ($automaticImageHandoff) {
+                unset($context['automatic_handoff']);
+            }
             $conversation->update([
                 'status' => 'ai',
                 'assigned_to' => null,
@@ -105,6 +118,7 @@ class ConversationEngine
                 'suggested_reply' => null,
                 'outcome' => null,
                 'resolved_at' => null,
+                'context' => $context,
             ]);
         }
 

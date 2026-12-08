@@ -776,6 +776,83 @@ class VerifiedCatalogResponderTest extends TestCase
         $this->assertNull($conversation->fresh()->assigned_to);
     }
 
+    public function test_new_customer_text_resumes_after_an_automatic_image_handoff(): void
+    {
+        [$agent, $conversation] = $this->context();
+        $imageMessage = $conversation->messages()->create([
+            'role' => 'customer',
+            'content' => '[Customer sent an image.]',
+        ]);
+        $agent->products()->create([
+            'name' => 'Mountain Diary',
+            'sku' => 'IMAGE-RECOVERY-1',
+            'search_text' => 'Mountain Diary Michael Climber',
+            'price' => 18,
+            'stock' => 1,
+            'is_active' => true,
+            'metadata' => ['author' => 'Michael Climber'],
+        ]);
+        $conversation->update([
+            'status' => 'human',
+            'assigned_to' => null,
+            'handoff_reason' => 'Product photo could not be reliably matched to this business catalog.',
+            'outcome' => 'human_handoff',
+            'context' => ['automatic_handoff' => [
+                'type' => 'image_recognition',
+                'source_message_id' => $imageMessage->id,
+                'status' => 'uncertain',
+            ]],
+        ]);
+
+        $reply = app(ConversationEngine::class)->handle(
+            $agent,
+            'Do you have Mountain Diary by Michael Climber?',
+            $conversation->channel,
+            $conversation->visitor_id,
+        );
+
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertNull($conversation->fresh()->handoff_reason);
+        $this->assertNull(data_get($conversation->fresh()->context, 'automatic_handoff'));
+        $this->assertSame('Mountain Diary', data_get($reply, 'products.0.name'));
+    }
+
+    public function test_human_reply_keeps_an_automatic_image_handoff_paused(): void
+    {
+        [$agent, $conversation] = $this->context();
+        $imageMessage = $conversation->messages()->create([
+            'role' => 'customer',
+            'content' => '[Customer sent an image.]',
+        ]);
+        $conversation->messages()->create([
+            'role' => 'human',
+            'content' => 'An operator is checking the photo.',
+        ]);
+        $conversation->update([
+            'status' => 'human',
+            'assigned_to' => null,
+            'handoff_reason' => 'Product photo could not be reliably matched to this business catalog.',
+            'context' => ['automatic_handoff' => [
+                'type' => 'image_recognition',
+                'source_message_id' => $imageMessage->id,
+                'status' => 'uncertain',
+            ]],
+        ]);
+
+        $reply = app(ConversationEngine::class)->handle(
+            $agent,
+            'Do you have Mountain Diary?',
+            $conversation->channel,
+            $conversation->visitor_id,
+        );
+
+        $this->assertTrue($reply['handoff']);
+        $this->assertNull($reply['text']);
+        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame(['human_queue'], $reply['tools_used']);
+    }
+
     public function test_unassigned_handoff_stays_paused_until_an_operator_resumes_ai(): void
     {
         [$agent, $conversation] = $this->context();
