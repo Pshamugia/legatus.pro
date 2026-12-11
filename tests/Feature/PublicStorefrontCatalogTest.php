@@ -220,6 +220,60 @@ class PublicStorefrontCatalogTest extends TestCase
         });
     }
 
+    public function test_public_search_preserves_exact_title_words_while_varying_one_inflected_word(): void
+    {
+        [$agent, $conversation] = $this->context();
+        $productHtml = <<<'HTML'
+        <div id="search-results">
+          <div class="card book-card">
+            <a class="card-link" href="https://bukinistebi.ge/books/artistuli-yvavilebi/2052"><img src="https://bukinistebi.ge/storage/artistuli-yvavilebi.webp"></a>
+            <h2 class="book-title-strong">თავის ქალა არტისტული ყვავილები</h2>
+            <a class="book-author-link">გალაკტიონ ტაბიძე</a>
+            <p>₾ <span>15.00</span></p>
+            <input class="quantity" name="quantity" type="number" value="1">
+            <button class="toggle-cart-btn" data-product-id="2052">კალათაში</button>
+          </div>
+        </div>
+        HTML;
+        Http::fake(function ($request) use ($productHtml) {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $parameters);
+            if (str_contains($request->url(), '/search?title=')) {
+                return Http::response(
+                    ($parameters['title'] ?? null) === 'თავის ქალა არტისტული ყვავილები'
+                        ? $productHtml
+                        : '<div id="search-results"></div>',
+                    200,
+                    ['Content-Type' => 'text/html'],
+                );
+            }
+            if (str_contains($request->url(), '/books/artistuli-yvavilebi/2052')) {
+                return Http::response('<div class="product-price"><strong>15 ₾</strong></div><input id="maxquantity" value="1">');
+            }
+            if (str_contains($request->url(), '/search/suggest')) {
+                return Http::response(['items' => [], 'didYouMean' => null]);
+            }
+
+            return Http::response([], 404);
+        });
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'თავის ქალა არტისტული ყვავილებით',
+            'category' => null,
+            'language' => null,
+            'match_scope' => 'exact_identity',
+            'max_price' => null,
+            'exclude_product_ids' => [],
+        ], $agent, $conversation);
+
+        $this->assertSame('თავის ქალა არტისტული ყვავილები', data_get($result, 'products.0.name'));
+        Http::assertSent(function ($request): bool {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $parameters);
+
+            return str_contains($request->url(), '/search?title=')
+                && ($parameters['title'] ?? null) === 'თავის ქალა არტისტული ყვავილები';
+        });
+    }
+
     public function test_public_search_finds_a_compound_title_even_when_the_customer_reverses_its_parts(): void
     {
         [$agent, $conversation] = $this->context();

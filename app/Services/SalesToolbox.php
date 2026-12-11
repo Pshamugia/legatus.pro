@@ -1680,7 +1680,6 @@ class SalesToolbox
             }
 
             $stem = mb_substr($token, 0, -mb_strlen($suffix));
-            $variants[] = $stem;
 
             // Georgian consonant-stem nouns commonly restore -ი, while many
             // -ე surnames drop that vowel in oblique cases (ინასარიძის). Keep
@@ -1690,6 +1689,10 @@ class SalesToolbox
                 $variants[] = $stem.'ი';
                 $variants[] = $stem.'ე';
             }
+            // Keep the raw stem as a final fallback, after complete lemma
+            // candidates. Public storefront search usually indexes full
+            // words, while the local LIKE search can still use every variant.
+            $variants[] = $stem;
             break;
         }
 
@@ -1705,13 +1708,32 @@ class SalesToolbox
             return [];
         }
 
+        $base = collect($termGroups)
+            ->map(fn (array $group): string => (string) ($group[0] ?? ''))
+            ->filter()
+            ->values()
+            ->all();
+        if ($base === []) {
+            return [];
+        }
+
         $maximumVariants = max(array_map('count', $termGroups));
-        $queries = [];
-        for ($variant = 0; $variant < $maximumVariants; $variant++) {
-            $queries[] = collect($termGroups)
-                ->map(fn (array $group): string => (string) ($group[$variant] ?? $group[0] ?? ''))
-                ->filter()
-                ->implode(' ');
+        $queries = [implode(' ', $base)];
+
+        // Vary one word at a time before trying combinations. Changing every
+        // inflected token in lockstep can corrupt words that were already the
+        // exact title form, so the storefront never receives the one useful
+        // mixed phrase (exact words + one restored lemma).
+        for ($variant = 1; $variant < $maximumVariants; $variant++) {
+            foreach ($termGroups as $index => $group) {
+                if (! isset($group[$variant]) || $group[$variant] === $base[$index]) {
+                    continue;
+                }
+
+                $candidate = $base;
+                $candidate[$index] = $group[$variant];
+                $queries[] = implode(' ', $candidate);
+            }
         }
 
         return collect($queries)->filter()->unique()->take(6)->values()->all();
