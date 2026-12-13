@@ -207,6 +207,46 @@ class MetaTransportTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_queued_image_handoff_reply_is_suppressed_after_a_newer_customer_turn(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-image-handoff-newer-turn');
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'meta-image-handoff-newer-turn',
+            'external_thread_id' => 'customer-image-handoff-newer-turn',
+            'channel' => 'facebook',
+            'status' => 'human',
+            'assigned_to' => null,
+        ]);
+        $assistant = $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => 'I could not verify the photo, so an operator will check it.',
+            'metadata' => [
+                'handoff' => true,
+                'automatic_handoff' => 'image_recognition',
+            ],
+        ]);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'image-handoff-newer-turn-thanks-mid',
+            'provider_sender_id' => 'customer-image-handoff-newer-turn',
+            'provider_recipient_id' => 'page-image-handoff-newer-turn',
+            'message_type' => 'text',
+            'status' => 'received',
+            'payload' => ['text' => 'მადლობა'],
+            'received_at' => now(),
+        ]);
+        Http::fake();
+
+        (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
+
+        $this->assertSame('ignored', $delivery->fresh()->status);
+        $this->assertStringContainsString('newer customer message', $delivery->fresh()->failure_reason);
+        Http::assertNothingSent();
+    }
+
     public function test_instagram_webhook_and_send_support_the_linked_facebook_page_id(): void
     {
         Queue::fake();

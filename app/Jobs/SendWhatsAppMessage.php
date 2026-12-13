@@ -46,6 +46,16 @@ class SendWhatsAppMessage implements ShouldBeUnique, ShouldQueue
             $automaticHandoffReply = data_get($record->message?->metadata, 'automatic_handoff') === 'image_recognition'
                 && $record->conversation?->status === 'human'
                 && blank($record->conversation?->assigned_to);
+            if ($automaticHandoffReply && $this->hasNewerCustomerInbound($record)) {
+                $record->update([
+                    'status' => 'ignored',
+                    'failure_reason' => 'Automatic image handoff reply suppressed because a newer customer message already exists.',
+                    'payload' => ['role' => 'assistant', 'content_removed' => true],
+                    'processed_at' => now(),
+                ]);
+
+                return;
+            }
             if (data_get($record->payload, 'role') === 'assistant'
                 && $record->conversation?->status !== 'ai'
                 && ! $automaticHandoffReply) {
@@ -105,6 +115,22 @@ class SendWhatsAppMessage implements ShouldBeUnique, ShouldQueue
                 throw $exception;
             }
         });
+    }
+
+    private function hasNewerCustomerInbound(ChannelMessage $record): bool
+    {
+        $recipientId = trim((string) $record->provider_recipient_id);
+        if ($recipientId === '') {
+            return false;
+        }
+
+        return ChannelMessage::query()
+            ->where('channel_connection_id', $record->channel_connection_id)
+            ->where('direction', 'inbound')
+            ->where('provider_sender_id', $recipientId)
+            ->whereNotIn('status', ['ignored', 'failed'])
+            ->where('id', '>', $record->id)
+            ->exists();
     }
 
     public function failed(?\Throwable $exception): void

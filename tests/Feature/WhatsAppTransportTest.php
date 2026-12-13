@@ -159,6 +159,56 @@ class WhatsAppTransportTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_queued_image_handoff_reply_is_suppressed_after_a_newer_whatsapp_customer_turn(): void
+    {
+        Queue::fake();
+        $connection = $this->connection();
+        $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'wamid.in.image-handoff-source',
+            'provider_sender_id' => '995555111222',
+            'provider_recipient_id' => 'phone-123',
+            'message_type' => 'attachment',
+            'status' => 'processed',
+            'payload' => ['content_removed' => true],
+            'received_at' => now()->subSecond(),
+        ]);
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'whatsapp-image-handoff-newer-turn',
+            'external_thread_id' => '995555111222',
+            'channel' => 'whatsapp',
+            'status' => 'human',
+            'assigned_to' => null,
+        ]);
+        $assistant = $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => 'I could not verify the photo, so an operator will check it.',
+            'metadata' => [
+                'handoff' => true,
+                'automatic_handoff' => 'image_recognition',
+            ],
+        ]);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'wamid.in.image-handoff-thanks',
+            'provider_sender_id' => '995555111222',
+            'provider_recipient_id' => 'phone-123',
+            'message_type' => 'text',
+            'status' => 'received',
+            'payload' => ['text' => 'მადლობა'],
+            'received_at' => now(),
+        ]);
+        Http::fake();
+
+        (new SendWhatsAppMessage($delivery->id))->handle(app(WhatsAppCloudClient::class));
+
+        $this->assertSame('ignored', $delivery->fresh()->status);
+        $this->assertStringContainsString('newer customer message', $delivery->fresh()->failure_reason);
+        Http::assertNothingSent();
+    }
+
     public function test_free_form_reply_fails_closed_outside_twenty_four_hour_window(): void
     {
         Queue::fake();
