@@ -1508,6 +1508,65 @@ class MetaTransportTest extends TestCase
         $this->assertSame(0, $connection->channelMessages()->where('direction', 'outbound')->count());
     }
 
+    public function test_newer_customer_turn_discards_a_stale_image_reply_even_before_human_echo_is_recorded(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-image-newer-turn-race');
+        $inbound = $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'image-newer-turn-mid',
+            'provider_sender_id' => 'image-newer-turn-customer',
+            'provider_recipient_id' => 'page-image-newer-turn-race',
+            'message_type' => 'attachment',
+            'status' => 'received',
+            'payload' => [
+                'text' => 'Do you have this product?',
+                'attachments' => [['type' => 'image', 'url' => 'https://scontent.xx.fbcdn.net/old-rome.jpg']],
+            ],
+            'received_at' => now()->subSecond(),
+        ]);
+        $matcher = \Mockery::mock(CustomerImageCatalogMatcher::class);
+        $matcher->shouldReceive('resolve')->once()->andReturnUsing(function () use ($connection): array {
+            $connection->channelMessages()->create([
+                'direction' => 'inbound',
+                'provider_message_id' => 'image-newer-turn-thanks-mid',
+                'provider_sender_id' => 'image-newer-turn-customer',
+                'provider_recipient_id' => 'page-image-newer-turn-race',
+                'message_type' => 'text',
+                'status' => 'received',
+                'payload' => ['text' => 'მადლობა'],
+                'received_at' => now(),
+            ]);
+
+            return [
+                'status' => 'uncertain',
+                'text' => 'Stale image reply that must not be sent.',
+                'products' => [],
+                'product_ids' => [],
+                'tools_used' => [],
+                'model' => 'test-vision',
+                'usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'requests' => 1],
+            ];
+        });
+
+        (new ProcessMetaInboundMessage($inbound->id))->handle(
+            app(ConversationEngine::class),
+            app(ChannelMessageDispatcher::class),
+            $matcher,
+        );
+
+        $conversation = $connection->conversations()->sole();
+        $this->assertSame('ai', $conversation->status);
+        $this->assertSame('processed', $inbound->fresh()->status);
+        $this->assertSame('superseded', data_get($inbound->fresh()->payload, 'image_recognition_status'));
+        $this->assertSame(0, $conversation->messages()->where('role', 'assistant')->count());
+        $this->assertSame(0, $connection->channelMessages()->where('direction', 'outbound')->count());
+        $this->assertDatabaseHas('channel_messages', [
+            'provider_message_id' => 'image-newer-turn-thanks-mid',
+            'status' => 'received',
+        ]);
+    }
+
     public function test_uncertain_social_photo_lookup_is_handed_to_an_operator_instead_of_denied(): void
     {
         Queue::fake();

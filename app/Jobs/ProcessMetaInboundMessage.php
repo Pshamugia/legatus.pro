@@ -727,6 +727,18 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
             return;
         }
 
+        // A customer may continue the conversation while vision/catalog
+        // matching is still running. Never deliver a stale image conclusion
+        // after a newer customer turn (for example, a thank-you sent after an
+        // operator already answered in Meta but before its echo is recorded).
+        // The newer inbound job owns the current turn and will decide whether
+        // any response is still needed.
+        if ($this->hasLaterInboundAfterImageTurn($record, $imageRecord)) {
+            $this->finishImageRecords($record, $imageRecord, 'superseded', []);
+
+            return;
+        }
+
         if (in_array($result['status'], ['failed', 'uncertain'], true) && $connection->agent->humanHandoffEnabled()) {
             $failed = $result['status'] === 'failed';
             $context = is_array($conversation->context) ? $conversation->context : [];
@@ -805,6 +817,42 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
             }
             $message->update(['status' => 'processed', 'payload' => $payload, 'processed_at' => now()]);
         }
+    }
+
+    private function hasLaterInboundAfterImageTurn(ChannelMessage $record, ChannelMessage $imageRecord): bool
+    {
+        $anchor = collect([$record, $imageRecord])
+            ->sort(function (ChannelMessage $left, ChannelMessage $right): int {
+                $leftTime = $left->received_at?->getTimestampMs();
+                $rightTime = $right->received_at?->getTimestampMs();
+                if ($leftTime !== null && $rightTime !== null && $leftTime !== $rightTime) {
+                    return $leftTime <=> $rightTime;
+                }
+
+                return $left->id <=> $right->id;
+            })
+            ->last();
+
+        return ChannelMessage::query()
+            ->where('channel_connection_id', $record->channel_connection_id)
+            ->where('direction', 'inbound')
+            ->where('provider_sender_id', $record->provider_sender_id)
+            ->whereNotIn('id', [$record->id, $imageRecord->id])
+            ->whereNotIn('status', ['ignored', 'failed'])
+            ->where(function ($query) use ($anchor): void {
+                if ($anchor->received_at) {
+                    $query->where('received_at', '>', $anchor->received_at)
+                        ->orWhere(function ($sameTime) use ($anchor): void {
+                            $sameTime->where('received_at', $anchor->received_at)
+                                ->where('id', '>', $anchor->id);
+                        });
+
+                    return;
+                }
+
+                $query->where('id', '>', $anchor->id);
+            })
+            ->exists();
     }
 
     private function immediatelyFollowsCustomerImage(ChannelMessage $record): bool
