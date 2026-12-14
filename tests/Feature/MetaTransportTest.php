@@ -172,6 +172,137 @@ class MetaTransportTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_send_job_checks_meta_for_an_unrecorded_human_reply_before_delivering_ai(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-human-preflight');
+        $customer = $connection->channelMessages()->create([
+            'direction' => 'inbound',
+            'provider_message_id' => 'mid-human-preflight-in',
+            'provider_sender_id' => 'customer-human-preflight',
+            'provider_recipient_id' => 'page-human-preflight',
+            'message_type' => 'text',
+            'status' => 'processed',
+            'payload' => ['content_removed' => true],
+            'received_at' => now()->subSeconds(10),
+        ]);
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'meta:facebook:'.$connection->id.':customer-human-preflight',
+            'external_thread_id' => 'customer-human-preflight',
+            'channel' => 'facebook',
+            'status' => 'ai',
+        ]);
+        $customerMessage = $conversation->messages()->create(['role' => 'customer', 'content' => 'Do you have this title?']);
+        $customer->update(['conversation_id' => $conversation->id, 'message_id' => $customerMessage->id]);
+        $assistant = $conversation->messages()->create(['role' => 'assistant', 'content' => 'Stale catalog answer']);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        Http::fake(['https://graph.facebook.test/*' => Http::response([
+            'data' => [[
+                'id' => 'thread-human-preflight',
+                'updated_time' => now()->toIso8601String(),
+                'messages' => ['data' => [[
+                    'id' => 'mid-human-preflight-out',
+                    'message' => 'An operator already answered this customer.',
+                    'from' => ['id' => 'page-human-preflight', 'name' => 'Page'],
+                    'to' => ['data' => [['id' => 'customer-human-preflight']]],
+                    'created_time' => now()->subSecond()->toIso8601String(),
+                ]]],
+            ]],
+        ])]);
+
+        (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
+
+        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame('ignored', $delivery->fresh()->status);
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $conversation->id,
+            'role' => 'human',
+            'content' => 'An operator already answered this customer.',
+        ]);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => $request->method() === 'GET'
+            && str_contains($request->url(), '/page-human-preflight/conversations?'));
+    }
+
+    public function test_send_job_delivers_ai_after_meta_confirms_no_human_reply(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-ai-preflight-clear');
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'meta:facebook:'.$connection->id.':customer-ai-preflight-clear',
+            'external_thread_id' => 'customer-ai-preflight-clear',
+            'channel' => 'facebook',
+            'status' => 'ai',
+        ]);
+        $customerMessage = $conversation->messages()->create(['role' => 'customer', 'content' => 'Do you have this title?']);
+        $connection->channelMessages()->create([
+            'conversation_id' => $conversation->id,
+            'message_id' => $customerMessage->id,
+            'direction' => 'inbound',
+            'provider_message_id' => 'mid-ai-preflight-clear-in',
+            'provider_sender_id' => 'customer-ai-preflight-clear',
+            'provider_recipient_id' => 'page-ai-preflight-clear',
+            'message_type' => 'text',
+            'status' => 'processed',
+            'payload' => ['content_removed' => true],
+            'received_at' => now()->subSeconds(10),
+        ]);
+        $assistant = $conversation->messages()->create(['role' => 'assistant', 'content' => 'Verified answer']);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        Http::fakeSequence()
+            ->push(['data' => []])
+            ->push(['recipient_id' => 'customer-ai-preflight-clear', 'message_id' => 'mid-ai-preflight-clear-out']);
+
+        (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
+
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertSame('sent', $delivery->fresh()->status);
+        $this->assertSame('mid-ai-preflight-clear-out', $delivery->fresh()->provider_message_id);
+        Http::assertSentCount(2);
+    }
+
+    public function test_send_job_fails_closed_when_human_takeover_preflight_is_unavailable(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-ai-preflight-failure');
+        $conversation = $connection->agent->conversations()->create([
+            'channel_connection_id' => $connection->id,
+            'visitor_id' => 'meta:facebook:'.$connection->id.':customer-ai-preflight-failure',
+            'external_thread_id' => 'customer-ai-preflight-failure',
+            'channel' => 'facebook',
+            'status' => 'ai',
+        ]);
+        $customerMessage = $conversation->messages()->create(['role' => 'customer', 'content' => 'Do you have this title?']);
+        $connection->channelMessages()->create([
+            'conversation_id' => $conversation->id,
+            'message_id' => $customerMessage->id,
+            'direction' => 'inbound',
+            'provider_message_id' => 'mid-ai-preflight-failure-in',
+            'provider_sender_id' => 'customer-ai-preflight-failure',
+            'provider_recipient_id' => 'page-ai-preflight-failure',
+            'message_type' => 'text',
+            'status' => 'processed',
+            'payload' => ['content_removed' => true],
+            'received_at' => now()->subSeconds(10),
+        ]);
+        $assistant = $conversation->messages()->create(['role' => 'assistant', 'content' => 'Answer that must wait']);
+        $delivery = app(ChannelMessageDispatcher::class)->dispatch($assistant);
+        Http::fake(['https://graph.facebook.test/*' => Http::response(['error' => ['message' => 'temporary']], 503)]);
+
+        try {
+            (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
+            $this->fail('The send job should retry instead of bypassing an unavailable takeover check.');
+        } catch (RequestException) {
+            // Expected: the queue will retry and no customer-facing POST occurs.
+        }
+
+        $this->assertSame('queued', $delivery->fresh()->status);
+        Http::assertSent(fn ($request): bool => $request->method() === 'GET');
+        Http::assertNotSent(fn ($request): bool => $request->method() === 'POST');
+    }
+
     public function test_automatic_image_handoff_reply_is_delivered_before_operator_takeover(): void
     {
         Queue::fake();

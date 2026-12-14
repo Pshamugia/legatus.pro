@@ -15,6 +15,49 @@ class MetaInboxReconciler
         private readonly MetaNativeReplyRecorder $nativeReplies,
     ) {}
 
+    public function captureHumanReplySince(
+        ChannelConnection $connection,
+        string $recipientId,
+        Carbon $since,
+    ): bool {
+        if (! $connection->isActive() || $connection->provider !== 'facebook' || $recipientId === '') {
+            return false;
+        }
+
+        $messages = collect($this->graph->recentFacebookMessages($connection))
+            ->sortBy(fn (array $message): string => (string) ($message['created_time'] ?? ''));
+
+        foreach ($messages as $message) {
+            $createdAt = $this->cursor($message['created_time'] ?? null);
+            $messageId = trim((string) ($message['id'] ?? ''));
+            $senderId = trim((string) data_get($message, 'from.id', ''));
+            $messageRecipientId = trim((string) data_get($message, 'to.data.0.id', ''));
+            $text = trim((string) ($message['message'] ?? ''));
+
+            if (! $createdAt
+                || $createdAt->lt($since->copy()->subSeconds(2))
+                || $messageId === ''
+                || $senderId !== $connection->external_account_id
+                || $messageRecipientId !== $recipientId
+                || $text === '') {
+                continue;
+            }
+
+            if ($this->nativeReplies->record($connection, [
+                'provider_message_id' => $messageId,
+                'sender_id' => $senderId,
+                'recipient_id' => $messageRecipientId,
+                'message_type' => 'text',
+                'text' => $text,
+                'timestamp' => $createdAt->toIso8601String(),
+            ])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function reconcile(ChannelConnection $connection, int $lookbackMinutes = 5): int
     {
         if (! $connection->isActive() || $connection->provider !== 'facebook') {

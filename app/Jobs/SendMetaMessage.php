@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\ChannelConnection;
 use App\Models\ChannelMessage;
 use App\Services\MetaGraphClient;
+use App\Services\MetaInboxReconciler;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -37,12 +38,44 @@ class SendMetaMessage implements ShouldBeUnique, ShouldQueue
         return (string) $this->channelMessageId;
     }
 
-    public function handle(MetaGraphClient $meta): void
+    public function handle(MetaGraphClient $meta, ?MetaInboxReconciler $inbox = null): void
     {
-        Cache::lock('meta-outbound:'.$this->channelMessageId, 60)->block(10, function () use ($meta): void {
+        Cache::lock('meta-outbound:'.$this->channelMessageId, 60)->block(10, function () use ($meta, $inbox): void {
             $record = ChannelMessage::query()->with(['connection', 'conversation', 'message'])->find($this->channelMessageId);
             if (! $record || in_array($record->status, ['sent', 'delivered', 'read', 'delivery_unknown', 'failed', 'ignored'], true)) {
                 return;
+            }
+
+            $connection = $record->connection;
+            if (! $connection || ! $connection->isActive()) {
+                throw new \RuntimeException('The Meta channel connection is unavailable.');
+            }
+
+            if (data_get($record->payload, 'role') === 'assistant'
+                && $record->message_type === 'text'
+                && $connection->provider === 'facebook'
+                && $record->conversation?->status === 'ai') {
+                $source = ChannelMessage::query()
+                    ->where('channel_connection_id', $record->channel_connection_id)
+                    ->where('conversation_id', $record->conversation_id)
+                    ->where('direction', 'inbound')
+                    ->where('provider_sender_id', $record->provider_recipient_id)
+                    ->whereNotNull('received_at')
+                    ->latest('received_at')
+                    ->latest('id')
+                    ->first();
+
+                if ($source?->received_at) {
+                    ($inbox ?? app(MetaInboxReconciler::class))->captureHumanReplySince(
+                        $connection,
+                        (string) $record->provider_recipient_id,
+                        $source->received_at,
+                    );
+                    $record->refresh()->load(['conversation', 'message']);
+                    if (in_array($record->status, ['ignored', 'sent', 'delivered', 'read'], true)) {
+                        return;
+                    }
+                }
             }
 
             $automaticHandoffReply = data_get($record->message?->metadata, 'automatic_handoff') === 'image_recognition'
@@ -69,11 +102,6 @@ class SendMetaMessage implements ShouldBeUnique, ShouldQueue
                 ]);
 
                 return;
-            }
-
-            $connection = $record->connection;
-            if (! $connection || ! $connection->isActive()) {
-                throw new \RuntimeException('The Meta channel connection is unavailable.');
             }
 
             $text = trim((string) data_get($record->payload, 'text', ''));
