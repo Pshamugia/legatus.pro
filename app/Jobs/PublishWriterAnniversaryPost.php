@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\WriterAnniversaryPost;
 use App\Services\LinkedInClient;
 use App\Services\MetaGraphClient;
+use App\Services\PublicProductAvailabilityVerifier;
 use App\Services\ThreadsClient;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -26,11 +27,25 @@ class PublishWriterAnniversaryPost implements ShouldBeUnique, ShouldQueue
         return 'writer-anniversary-post:'.$this->postId;
     }
 
-    public function handle(MetaGraphClient $meta, ThreadsClient $threads, LinkedInClient $linkedin): void
-    {
-        $post = WriterAnniversaryPost::query()->with(['schedule', 'agent'])->find($this->postId);
+    public function handle(
+        MetaGraphClient $meta,
+        ThreadsClient $threads,
+        LinkedInClient $linkedin,
+        PublicProductAvailabilityVerifier $availability,
+    ): void {
+        $post = WriterAnniversaryPost::query()->with(['schedule', 'agent', 'product'])->find($this->postId);
         if (! $post || $post->status !== 'queued' || ! $post->schedule?->enabled
             || ! $post->agent?->writerAnniversaryAvailable()) {
+            return;
+        }
+        if (! $post->product || $post->product->agent_id !== $post->agent_id || ! $post->product->is_active
+            || (int) $post->product->stock <= 0 || ! $post->product->matchesPublicProductUrl($post->product_url)
+            || $availability->verify($post->product) === false) {
+            $post->update([
+                'status' => 'skipped',
+                'failure_reason' => 'The offered catalogue product is no longer verified as in stock.',
+            ]);
+
             return;
         }
         $connection = $post->agent->channelConnections()->where('provider', $post->provider)
@@ -43,7 +58,7 @@ class PublishWriterAnniversaryPost implements ShouldBeUnique, ShouldQueue
                 'instagram' => $meta->publishInstagramPost($connection, $post->caption, $post->card_url),
                 'threads' => $threads->publish($connection, $post->caption, $post->card_url),
                 'linkedin' => $linkedin->publish($connection, $post->caption, $post->card_url),
-                'facebook' => $meta->publishFacebookPost($connection, $post->caption, $post->biography_source_url, $post->card_url),
+                'facebook' => $meta->publishFacebookPost($connection, $post->caption, $post->product_url, $post->card_url),
                 default => throw new \RuntimeException("Unsupported social publishing provider: {$post->provider}."),
             };
             $post->update([

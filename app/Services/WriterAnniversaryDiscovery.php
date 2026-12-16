@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Agent;
+use App\Models\Product;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -29,7 +30,8 @@ class WriterAnniversaryDiscovery
 
     /**
      * @return array{
-     *   wikidata_id:string,writer_name:string,birth_year:int,death_year:?int,
+     *   wikidata_id:string,writer_name:string,birth_year:int,death_year:?int,product_id:int,
+     *   product_title:string,product_url:string,
      *   quote:string,quote_language:?string,quote_source_url:string,quote_source_title:string,
      *   biography_source_url:string,image_url:?string,image_source_url:?string,
      *   image_license:?string,image_creator:?string,source_payload:array<string,mixed>
@@ -37,13 +39,39 @@ class WriterAnniversaryDiscovery
      */
     public function discover(Agent $agent, CarbonInterface $date): array
     {
-        $candidates = $this->writerCandidates($date);
-        $used = $agent->writerAnniversaryPosts()->pluck('wikidata_id')->filter()->all();
+        $catalog = $this->catalogAuthors($agent);
+        if ($catalog === []) {
+            return [];
+        }
+
+        $candidates = $this->writerCandidates($date, collect($catalog)->pluck('author')->all());
+        $candidates = collect($candidates)->map(function (array $candidate) use ($catalog): ?array {
+            $matchedAuthor = collect($candidate['catalog_match_names'])
+                ->map(fn (string $name): string => $this->normalizedAuthor($name))
+                ->first(fn (string $name): bool => isset($catalog[$name]));
+            if (! $matchedAuthor) {
+                return null;
+            }
+
+            /** @var Product $product */
+            $product = $catalog[$matchedAuthor]['product'];
+
+            return [
+                ...$candidate,
+                'writer_name' => $catalog[$matchedAuthor]['author'],
+                'product_id' => $product->id,
+                'product_title' => $product->name,
+                'product_url' => $catalog[$matchedAuthor]['product_url'],
+            ];
+        })->filter()->values()->all();
         $candidates = collect($candidates)
-            ->reject(fn (array $candidate): bool => in_array($candidate['wikidata_id'], $used, true))
             ->sortByDesc(fn (array $candidate): int => ($candidate['is_georgian'] ? 100 : 0) + ($candidate['image_file'] ? 10 : 0))
             ->values()
             ->all();
+
+        if ($candidates === []) {
+            return [];
+        }
 
         $failures = [];
         foreach (array_slice($candidates, 0, 8) as $candidate) {
@@ -66,23 +94,31 @@ class WriterAnniversaryDiscovery
             }
         }
 
-        throw new \RuntimeException($candidates === []
-            ? 'No unused writer with a verified birthday was returned by Wikidata for this date.'
-            : 'No candidate had a quote that could be verified word-for-word in a trusted source. '.implode(' | ', $failures));
+        throw new \RuntimeException(
+            'No candidate had a quote that could be verified word-for-word in a trusted source. '.implode(' | ', $failures)
+        );
     }
 
     /** @return list<array<string,mixed>> */
-    private function writerCandidates(CarbonInterface $date): array
+    private function writerCandidates(CarbonInterface $date, array $catalogAuthors): array
     {
         $month = (int) $date->format('n');
         $day = (int) $date->format('j');
-        $query = <<<SPARQL
-SELECT DISTINCT ?person ?personLabel ?birth ?death ?article ?image ?sitelinks
+        $bindings = collect($catalogAuthors)->chunk(75)->flatMap(function ($authors) use ($month, $day) {
+            $values = $authors->map(
+                fn (string $author): string => json_encode($author, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+            )->implode(' ');
+            $query = <<<SPARQL
+SELECT DISTINCT ?person ?personLabel ?matchedName ?birth ?death ?article ?image ?sitelinks
        (EXISTS { ?person wdt:P27 wd:Q230 } AS ?isGeorgian)
 WHERE {
+  VALUES ?catalogAuthorName { {$values} }
   ?person wdt:P31 wd:Q5;
           wdt:P569 ?birth;
           wdt:P106/wdt:P279* wd:Q49757.
+  ?person (rdfs:label|skos:altLabel) ?matchedName.
+  FILTER(LANG(?matchedName) IN ("ka", "en"))
+  FILTER(LCASE(STR(?matchedName)) = LCASE(STR(?catalogAuthorName)))
   FILTER(MONTH(?birth) = {$month} && DAY(?birth) = {$day})
   OPTIONAL { ?person wdt:P570 ?death. }
   OPTIONAL { ?person wdt:P18 ?image. }
@@ -103,35 +139,86 @@ ORDER BY DESC(?isGeorgian) DESC(?sitelinks)
 LIMIT 80
 SPARQL;
 
-        $response = $this->wikimediaRequest('https://query.wikidata.org')
-            ->accept('application/sparql-results+json')
-            ->get('/sparql', ['query' => $query, 'format' => 'json'])
-            ->throw()
-            ->json('results.bindings', []);
+            return $this->wikimediaRequest('https://query.wikidata.org')
+                ->accept('application/sparql-results+json')
+                ->get('/sparql', ['query' => $query, 'format' => 'json'])
+                ->throw()
+                ->json('results.bindings', []);
+        })->values();
 
-        return collect($response)->map(function (array $binding): ?array {
-            $entity = (string) data_get($binding, 'person.value');
-            if (! preg_match('~/entity/(Q\d+)$~', $entity, $match)) {
-                return null;
-            }
-            $birth = (string) data_get($binding, 'birth.value');
-            $death = (string) data_get($binding, 'death.value');
-            $name = trim((string) data_get($binding, 'personLabel.value'));
-            if ($name === '' || ! preg_match('/^-?\d{1,6}/', $birth, $birthMatch)) {
-                return null;
-            }
+        $catalogAuthors = collect($catalogAuthors)
+            ->mapWithKeys(fn (string $author): array => [$this->normalizedAuthor($author) => true])
+            ->all();
 
-            return [
-                'wikidata_id' => $match[1],
-                'writer_name' => $name,
-                'birth_year' => (int) $birthMatch[0],
-                'death_year' => preg_match('/^-?\d{1,6}/', $death, $deathMatch) ? (int) $deathMatch[0] : null,
-                'biography_source_url' => (string) (data_get($binding, 'article.value') ?: 'https://www.wikidata.org/wiki/'.$match[1]),
-                'image_file' => filled(data_get($binding, 'image.value')) ? (string) data_get($binding, 'image.value') : null,
-                'is_georgian' => filter_var(data_get($binding, 'isGeorgian.value'), FILTER_VALIDATE_BOOL),
-                'sitelinks' => (int) data_get($binding, 'sitelinks.value', 0),
-            ];
-        })->filter()->unique('wikidata_id')->values()->all();
+        return $bindings->groupBy(fn (array $binding): string => (string) data_get($binding, 'person.value'))
+            ->map(function ($bindings): ?array {
+                $binding = $bindings->first();
+                $entity = (string) data_get($binding, 'person.value');
+                if (! preg_match('~/entity/(Q\d+)$~', $entity, $match)) {
+                    return null;
+                }
+                $birth = (string) data_get($binding, 'birth.value');
+                $death = (string) data_get($binding, 'death.value');
+                $name = trim((string) data_get($binding, 'personLabel.value'));
+                if ($name === '' || ! preg_match('/^-?\d{1,6}/', $birth, $birthMatch)) {
+                    return null;
+                }
+
+                $matchNames = $bindings->flatMap(fn (array $row): array => [
+                    (string) data_get($row, 'personLabel.value'),
+                    (string) data_get($row, 'matchedName.value'),
+                ])->filter()->unique()->values()->all();
+
+                return [
+                    'wikidata_id' => $match[1],
+                    'writer_name' => $name,
+                    'birth_year' => (int) $birthMatch[0],
+                    'death_year' => preg_match('/^-?\d{1,6}/', $death, $deathMatch) ? (int) $deathMatch[0] : null,
+                    'biography_source_url' => (string) (data_get($binding, 'article.value') ?: 'https://www.wikidata.org/wiki/'.$match[1]),
+                    'image_file' => filled(data_get($binding, 'image.value')) ? (string) data_get($binding, 'image.value') : null,
+                    'is_georgian' => filter_var(data_get($binding, 'isGeorgian.value'), FILTER_VALIDATE_BOOL),
+                    'sitelinks' => (int) data_get($binding, 'sitelinks.value', 0),
+                    'catalog_match_names' => $matchNames,
+                ];
+            })->filter(function (?array $candidate) use ($catalogAuthors): bool {
+                if (! $candidate) {
+                    return false;
+                }
+
+                return collect($candidate['catalog_match_names'])->contains(
+                    fn (string $name): bool => isset($catalogAuthors[$this->normalizedAuthor($name)])
+                );
+            })->unique('wikidata_id')->values()->all();
+    }
+
+    /** @return array<string,array{author:string,product:Product,product_url:string}> */
+    private function catalogAuthors(Agent $agent): array
+    {
+        $catalog = [];
+        $agent->customerProducts()->where('is_active', true)->where('stock', '>', 0)
+            ->orderByDesc('stock')->orderBy('id')->get()
+            ->each(function (Product $product) use (&$catalog): void {
+                $author = trim((string) data_get($product->metadata, 'author'));
+                $url = trim((string) data_get($product->metadata, 'product_url'));
+                $key = $this->normalizedAuthor($author);
+                if ($key === '' || ! filter_var($url, FILTER_VALIDATE_URL)
+                    || ! in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+                    return;
+                }
+
+                $catalog[$key] ??= ['author' => $author, 'product' => $product, 'product_url' => $url];
+            });
+
+        return $catalog;
+    }
+
+    private function normalizedAuthor(string $author): string
+    {
+        if (class_exists(\Normalizer::class)) {
+            $author = \Normalizer::normalize($author, \Normalizer::FORM_KC) ?: $author;
+        }
+
+        return mb_strtolower(trim(preg_replace('/[^\pL\pN]+/u', ' ', $author) ?? ''));
     }
 
     /** @return array<string,mixed> */

@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\WriterAnniversaryPost;
 use App\Models\WriterAnniversarySchedule;
+use App\Services\PublicProductAvailabilityVerifier;
 use App\Services\SocialMediaTemplateService;
 use App\Services\WriterAnniversaryCardDesigner;
 use App\Services\WriterAnniversaryDiscovery;
@@ -31,8 +32,11 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
         return "writer-anniversary:{$this->scheduleId}:{$this->anniversaryDate}";
     }
 
-    public function handle(WriterAnniversaryDiscovery $discovery, WriterAnniversaryCardDesigner $cards): void
-    {
+    public function handle(
+        WriterAnniversaryDiscovery $discovery,
+        WriterAnniversaryCardDesigner $cards,
+        PublicProductAvailabilityVerifier $availability,
+    ): void {
         $schedule = WriterAnniversarySchedule::query()->with('agent')->find($this->scheduleId);
         if (! $schedule?->enabled || ! $schedule->agent?->writerAnniversaryAvailable()
             || $schedule->posts()->whereDate('anniversary_date', $this->anniversaryDate)->exists()) {
@@ -45,6 +49,15 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
         throw_if($connections->isEmpty(), new \RuntimeException('No active social publishing connection is available.'));
 
         $writer = $discovery->discover($schedule->agent, Carbon::parse($this->anniversaryDate, $schedule->timezone));
+        if ($writer === []) {
+            $schedule->update(['last_error' => null]);
+
+            return;
+        }
+        $product = $schedule->agent->customerProducts()->find($writer['product_id']);
+        throw_if(! $product || ! $product->is_active || (int) $product->stock <= 0
+            || ! $product->matchesPublicProductUrl($writer['product_url']) || $availability->verify($product) === false,
+            new \RuntimeException('The anniversary writer no longer has a verified in-stock catalogue product.'));
         $cardUrl = $cards->render($writer);
         $posts = DB::transaction(function () use ($schedule, $connections, $writer, $cardUrl) {
             return $connections->map(function ($connection) use ($schedule, $writer, $cardUrl) {
@@ -55,8 +68,11 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
                 ], [
                     'agent_id' => $schedule->agent_id,
                     'status' => 'queued',
+                    'product_id' => $writer['product_id'],
                     'wikidata_id' => $writer['wikidata_id'],
                     'writer_name' => $writer['writer_name'],
+                    'product_title' => $writer['product_title'],
+                    'product_url' => $writer['product_url'],
                     'birth_year' => $writer['birth_year'],
                     'death_year' => $writer['death_year'],
                     'quote' => $writer['quote'],
@@ -89,23 +105,18 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
     private function caption(array $writer, string $provider): string
     {
         $years = $writer['birth_year'].'–'.($writer['death_year'] ?? 'დღემდე');
-        $bio = 'https://www.wikidata.org/wiki/'.$writer['wikidata_id'];
         if ($provider === 'threads') {
             $caption = "📚 დღის იუბილარი\n{$writer['writer_name']} ({$years})"
                 ."\n\n„{$writer['quote']}“"
-                ."\n\nციტატის წყარო: {$writer['quote_source_url']}";
-            throw_if(mb_strlen($caption) > 500, new \RuntimeException('The verified writer caption exceeds the Threads limit without a safe way to preserve its source.'));
+                ."\n\n📖 {$writer['product_title']}\n{$writer['product_url']}";
+            throw_if(mb_strlen($caption) > 500, new \RuntimeException('The writer anniversary offer exceeds the Threads limit.'));
 
             return $caption;
         }
         $caption = "📚 დღის იუბილარი\n\nდღეს დაიბადა {$writer['writer_name']} ({$years})."
             ."\n\n„{$writer['quote']}“\n— {$writer['writer_name']}"
-            ."\n\nციტატის წყარო: {$writer['quote_source_title']}\n{$writer['quote_source_url']}"
-            ."\nბიოგრაფიული მონაცემები: {$bio}";
-        if (filled($writer['image_source_url'])) {
-            $credit = collect([$writer['image_creator'], $writer['image_license']])->filter()->join(', ');
-            $caption .= "\nფოტო: {$credit}\n{$writer['image_source_url']}";
-        }
+            ."\n\nამ ავტორის წიგნი ჩვენს მაღაზიაში:"
+            ."\n📖 {$writer['product_title']}\n{$writer['product_url']}";
 
         return $caption;
     }

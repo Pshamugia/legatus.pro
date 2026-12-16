@@ -5,10 +5,12 @@ namespace Tests\Feature;
 use App\Jobs\PrepareWriterAnniversary;
 use App\Jobs\PublishWriterAnniversaryPost;
 use App\Models\Organization;
+use App\Models\Product;
 use App\Models\User;
 use App\Services\KnowledgeIngestionService;
 use App\Services\LinkedInClient;
 use App\Services\MetaGraphClient;
+use App\Services\PublicProductAvailabilityVerifier;
 use App\Services\ThreadsClient;
 use App\Services\WriterAnniversaryCardDesigner;
 use App\Services\WriterAnniversaryDiscovery;
@@ -75,6 +77,7 @@ class WriterAnniversaryTest extends TestCase
     public function test_discovery_accepts_only_a_quote_present_word_for_word_in_a_cited_trusted_source(): void
     {
         [, $agent] = $this->tenant('research');
+        $this->product($agent, 'Test Writer', 'Verified Book');
         config()->set('services.openai.key', 'test-key');
         config()->set('services.openai.model', 'test-model');
         Http::fake([
@@ -107,7 +110,17 @@ class WriterAnniversaryTest extends TestCase
         $result = (new WriterAnniversaryDiscovery($ingestion))->discover($agent, CarbonImmutable::parse('2026-12-17'));
 
         $this->assertSame('A precisely verified sentence.', $result['quote']);
+        $this->assertSame('Verified Book', $result['product_title']);
         $this->assertTrue(data_get($result, 'source_payload.quote_verification.exact_text_match'));
+        Http::assertSent(function ($request): bool {
+            if (! str_starts_with($request->url(), 'https://query.wikidata.org/')) {
+                return false;
+            }
+
+            $query = (string) $request['query'];
+
+            return str_contains($query, 'VALUES ?catalogAuthorName') && str_contains($query, 'Test Writer');
+        });
 
         $missingQuote = Mockery::mock(KnowledgeIngestionService::class);
         $missingQuote->shouldReceive('fetchPublicUrl')->once()->andReturn(
@@ -116,6 +129,19 @@ class WriterAnniversaryTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('No candidate had a quote that could be verified word-for-word');
         (new WriterAnniversaryDiscovery($missingQuote))->discover($agent, CarbonImmutable::parse('2026-12-17'));
+    }
+
+    public function test_discovery_does_not_research_the_internet_without_an_in_stock_catalogue_author(): void
+    {
+        [, $agent] = $this->tenant('empty-catalogue');
+        $this->product($agent, 'Test Writer', 'Sold Out Book', 0);
+        Http::fake();
+
+        $result = (new WriterAnniversaryDiscovery(Mockery::mock(KnowledgeIngestionService::class)))
+            ->discover($agent, CarbonImmutable::parse('2026-12-17'));
+
+        $this->assertSame([], $result);
+        Http::assertNothingSent();
     }
 
     public function test_prepare_creates_one_audited_post_for_every_active_provider(): void
@@ -127,20 +153,52 @@ class WriterAnniversaryTest extends TestCase
         $schedule = $agent->writerAnniversarySchedule()->create([
             'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'Asia/Tbilisi',
         ]);
+        $product = $this->product($agent, 'Test Writer', 'Verified Book');
         $discovery = Mockery::mock(WriterAnniversaryDiscovery::class);
-        $discovery->shouldReceive('discover')->once()->andReturn($this->writer());
+        $discovery->shouldReceive('discover')->once()->andReturn($this->writer($product));
         $cards = Mockery::mock(WriterAnniversaryCardDesigner::class);
         $cards->shouldReceive('render')->once()->andReturn('https://legatus.test/social-media/card.jpg');
+        $availability = Mockery::mock(PublicProductAvailabilityVerifier::class);
+        $availability->shouldReceive('verify')->once()->withArgs(fn (Product $candidate) => $candidate->is($product))->andReturn(true);
         Queue::fake();
 
-        (new PrepareWriterAnniversary($schedule->id, '2026-12-17'))->handle($discovery, $cards);
+        (new PrepareWriterAnniversary($schedule->id, '2026-12-17'))->handle($discovery, $cards, $availability);
 
         $this->assertDatabaseCount('writer_anniversary_posts', 2);
         $this->assertDatabaseHas('writer_anniversary_posts', [
             'agent_id' => $agent->id, 'provider' => 'facebook', 'wikidata_id' => 'Q42', 'status' => 'queued',
         ]);
-        $this->assertStringContainsString('ციტატის წყარო', $schedule->posts()->firstOrFail()->caption);
+        $caption = $schedule->posts()->firstOrFail()->caption;
+        $this->assertStringContainsString('Verified Book', $caption);
+        $this->assertStringContainsString('https://shop.example/books/verified-book', $caption);
+        $this->assertStringNotContainsString('ციტატის წყარო', $caption);
+        $this->assertStringNotContainsString('wikidata.org', $caption);
+        $this->assertStringNotContainsString('gutenberg.org', $caption);
         Queue::assertPushed(PublishWriterAnniversaryPost::class, 2);
+    }
+
+    public function test_prepare_quietly_skips_a_day_without_an_eligible_catalogue_birthday(): void
+    {
+        [, $agent] = $this->tenant('no-birthday-today');
+        $this->grant($agent);
+        $this->connection($agent, 'facebook');
+        $schedule = $agent->writerAnniversarySchedule()->create([
+            'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'Asia/Tbilisi',
+            'last_error' => 'Old error',
+        ]);
+        $discovery = Mockery::mock(WriterAnniversaryDiscovery::class);
+        $discovery->shouldReceive('discover')->once()->andReturn([]);
+        $cards = Mockery::mock(WriterAnniversaryCardDesigner::class);
+        $cards->shouldNotReceive('render');
+        $availability = Mockery::mock(PublicProductAvailabilityVerifier::class);
+        $availability->shouldNotReceive('verify');
+        Queue::fake();
+
+        (new PrepareWriterAnniversary($schedule->id, '2026-12-17'))->handle($discovery, $cards, $availability);
+
+        $this->assertDatabaseCount('writer_anniversary_posts', 0);
+        $this->assertNull($schedule->fresh()->last_error);
+        Queue::assertNothingPushed();
     }
 
     public function test_publish_job_routes_each_post_to_its_active_provider_client(): void
@@ -153,6 +211,7 @@ class WriterAnniversaryTest extends TestCase
         $schedule = $agent->writerAnniversarySchedule()->create([
             'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'UTC',
         ]);
+        $product = $this->product($agent, 'Test Writer', 'Verified Book');
         $meta = Mockery::mock(MetaGraphClient::class);
         $meta->shouldReceive('publishFacebookPost')->once()->andReturn(['id' => 'fb-1']);
         $meta->shouldReceive('publishInstagramPost')->once()->andReturn(['id' => 'ig-1']);
@@ -160,9 +219,11 @@ class WriterAnniversaryTest extends TestCase
         $threads->shouldReceive('publish')->once()->andReturn(['id' => 'th-1']);
         $linkedin = Mockery::mock(LinkedInClient::class);
         $linkedin->shouldReceive('publish')->once()->andReturn(['id' => 'li-1']);
+        $availability = Mockery::mock(PublicProductAvailabilityVerifier::class);
+        $availability->shouldReceive('verify')->times(4)->andReturn(true);
 
         foreach (['facebook', 'instagram', 'threads', 'linkedin'] as $provider) {
-            $writer = $this->writer();
+            $writer = $this->writer($product);
             $post = $schedule->posts()->create([
                 ...$writer,
                 'agent_id' => $agent->id,
@@ -172,11 +233,43 @@ class WriterAnniversaryTest extends TestCase
                 'card_url' => 'https://legatus.test/social-media/card.jpg',
                 'caption' => 'Verified writer anniversary post.',
             ]);
-            (new PublishWriterAnniversaryPost($post->id))->handle($meta, $threads, $linkedin);
+            (new PublishWriterAnniversaryPost($post->id))->handle($meta, $threads, $linkedin, $availability);
         }
 
         $this->assertSame(4, $schedule->posts()->where('status', 'published')->count());
         $this->assertSame(['fb-1', 'ig-1', 'th-1', 'li-1'], $schedule->posts()->orderBy('id')->pluck('provider_post_id')->all());
+    }
+
+    public function test_publish_skips_a_post_when_the_offered_book_is_no_longer_in_stock(): void
+    {
+        [, $agent] = $this->tenant('sold-before-publish');
+        $this->grant($agent);
+        $this->connection($agent, 'facebook');
+        $schedule = $agent->writerAnniversarySchedule()->create([
+            'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'UTC',
+        ]);
+        $product = $this->product($agent, 'Test Writer', 'Last Copy');
+        $writer = $this->writer($product);
+        $post = $schedule->posts()->create([
+            ...$writer, 'agent_id' => $agent->id, 'anniversary_date' => '2026-12-17',
+            'provider' => 'facebook', 'status' => 'queued', 'card_url' => 'https://legatus.test/card.jpg',
+            'caption' => 'Offer',
+        ]);
+        $product->update(['stock' => 0]);
+
+        $meta = Mockery::mock(MetaGraphClient::class);
+        $meta->shouldNotReceive('publishFacebookPost');
+        $availability = Mockery::mock(PublicProductAvailabilityVerifier::class);
+        $availability->shouldNotReceive('verify');
+
+        (new PublishWriterAnniversaryPost($post->id))->handle(
+            $meta,
+            Mockery::mock(ThreadsClient::class),
+            Mockery::mock(LinkedInClient::class),
+            $availability,
+        );
+
+        $this->assertSame('skipped', $post->fresh()->status);
     }
 
     private function tenant(string $slug): array
@@ -207,10 +300,12 @@ class WriterAnniversaryTest extends TestCase
         ]);
     }
 
-    private function writer(): array
+    private function writer(Product $product): array
     {
         return [
             'wikidata_id' => 'Q42', 'writer_name' => 'Test Writer', 'birth_year' => 1900, 'death_year' => 1980,
+            'product_id' => $product->id, 'product_title' => $product->name,
+            'product_url' => data_get($product->metadata, 'product_url'),
             'quote' => 'A precisely verified sentence.', 'quote_language' => 'en',
             'quote_source_url' => 'https://www.gutenberg.org/files/42/42-h/42-h.htm',
             'quote_source_title' => 'Project Gutenberg edition',
@@ -218,5 +313,17 @@ class WriterAnniversaryTest extends TestCase
             'image_url' => null, 'image_source_url' => null, 'image_license' => null, 'image_creator' => null,
             'source_payload' => ['quote_verification' => ['exact_text_match' => true]],
         ];
+    }
+
+    private function product($agent, string $author, string $title, int $stock = 3): Product
+    {
+        return $agent->products()->create([
+            'name' => $title, 'category' => 'Books', 'description' => 'Verified description.',
+            'price' => 25, 'stock' => $stock, 'is_active' => true,
+            'metadata' => [
+                'author' => $author,
+                'product_url' => 'https://shop.example/books/'.str($title)->slug(),
+            ],
+        ]);
     }
 }
