@@ -1,6 +1,19 @@
 <?php
 
 return [
+    'Writer Anniversary' => 'დღის იუბილარი',
+    'Every day, Legatus selects a notable writer born on that date and publishes only a short quote verified word-for-word. Without a trusted source, no post is published.' => 'ყოველდღე Legatus ირჩევს იმ დღეს დაბადებულ ცნობილ მწერალს და აქვეყნებს მხოლოდ სიტყვასიტყვით გადამოწმებულ მოკლე ციტატას. სანდო წყაროს გარეშე პოსტი არ გამოქვეყნდება.',
+    'Enabled' => 'ჩართულია',
+    'Disabled' => 'გამორთულია',
+    'Daily publishing' => 'ყოველდღიური გამოქვეყნება',
+    'The post is sent to every active Facebook, Instagram, Threads and LinkedIn connection.' => 'პოსტი იგზავნება ყველა აქტიურ Facebook, Instagram, Threads და LinkedIn კავშირზე.',
+    'Publishing time' => 'გამოქვეყნების დრო',
+    'Timezone' => 'დროის სარტყელი',
+    'Last attempt was not published:' => 'ბოლო მცდელობა არ გამოქვეყნდა:',
+    'If no portrait is available, a neutral literary card is used. When a photo is used, its license and source are retained.' => 'თუ პორტრეტი არ მოიძებნა, გამოიყენება ნეიტრალური ლიტერატურული ქარდი. ფოტოს გამოყენებისას მისი ლიცენზია და წყარო ინახება.',
+    'Recent posts:' => 'ბოლო პოსტები:',
+    'Writer Anniversary is enabled. A post will be prepared every day at the selected time.' => '„დღის იუბილარი“ ჩაირთო. პოსტი ყოველდღე არჩეულ დროს მომზადდება.',
+    'Writer Anniversary is disabled.' => '„დღის იუბილარი“ გამოირთო.',
     'Legatus is your AI Shopping Assistant, Social Media Manager, and Copywriter — all in one platform. It supports customer conversations on your website, Facebook, Instagram, and WhatsApp, creates content in three distinct styles, and automatically publishes social posts.' => 'Legatus არის თქვენი AI სავაჭრო ასისტენტი, სოციალური მედიის მენეჯერი და ქოფირაითერი — ყველაფერი ერთ პლატფორმაში. ის მართავს მომხმარებელთა დიალოგებს თქვენს ვებსაიტზე, Facebook-ზე, Instagram-სა და WhatsApp-ში, ქმნის კონტენტს სამ განსხვავებულ სტილში და სოციალურ პოსტებს ავტომატურად აქვეყნებს.',
     'Legatus — AI Shopping Assistant, Social Media Manager &amp; Copywriter' => 'Legatus — AI სავაჭრო ასისტენტი, სოციალური მედიის მენეჯერი და ქოფირაითერი',
     'Legatus combines an AI shopping assistant, customer conversations across web and social channels, automated publishing, and an AI copywriter in one platform.' => 'Legatus ერთ პლატფორმაში აერთიანებს AI სავაჭრო ასისტენტს, მომხმარებელთა დიალოგებს ვებსა და სოციალურ არხებში, ავტომატურ გამოქვეყნებასა და AI ქოფირაითერს.',

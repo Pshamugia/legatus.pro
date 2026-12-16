@@ -59,6 +59,11 @@ class SocialMediaController extends Controller
             ->limit(20)
             ->get();
         $canManage = in_array($tenant->role(), ['owner', 'admin'], true);
+        $writerAnniversaryAvailable = $agent->writerAnniversaryAvailable();
+        $writerAnniversarySchedule = $writerAnniversaryAvailable ? $agent->writerAnniversarySchedule()->first() : null;
+        $writerAnniversaryRecentPosts = $writerAnniversaryAvailable
+            ? $agent->writerAnniversaryPosts()->latest('anniversary_date')->latest('id')->limit(8)->get()
+            : collect();
         $templates = $templateService->configurations($agent);
         $configuredPreviewUrl = trim((string) data_get($agent->settings, 'social_preview_product_url'));
         $configuredPreviewProduct = $configuredPreviewUrl !== ''
@@ -126,7 +131,7 @@ class SocialMediaController extends Controller
             ? $configuredPreviewUrl
             : ($sample ? $previewProduct['url'] : '');
 
-        return view('social-media', compact('agent', 'connections', 'categories', 'languages', 'schedules', 'upcoming', 'publishedFacebookPosts', 'canManage', 'templates', 'previewProduct', 'previewProductUrl'));
+        return view('social-media', compact('agent', 'connections', 'categories', 'languages', 'schedules', 'upcoming', 'publishedFacebookPosts', 'canManage', 'templates', 'previewProduct', 'previewProductUrl', 'writerAnniversaryAvailable', 'writerAnniversarySchedule', 'writerAnniversaryRecentPosts'));
     }
 
     public function store(Request $request, TenantContext $tenant, SocialMediaScheduler $scheduler)

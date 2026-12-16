@@ -8,20 +8,18 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BillingController;
 use App\Http\Controllers\ChannelController;
 use App\Http\Controllers\ChatController;
-use App\Http\Controllers\CommerceConnectionController;
 use App\Http\Controllers\CommerceAttributionController;
-use App\Http\Controllers\WooCommerceConnectionController;
-use App\Http\Controllers\WooCommerceWebhookController;
-use App\Http\Controllers\ShopifyConnectionController;
-use App\Http\Controllers\ShopifyWebhookController;
+use App\Http\Controllers\CommerceConnectionController;
 use App\Http\Controllers\InboxController;
 use App\Http\Controllers\KnowledgeController;
 use App\Http\Controllers\LinkedInConnectionController;
+use App\Http\Controllers\MerchandisingController;
 use App\Http\Controllers\MetaConnectionController;
 use App\Http\Controllers\MetaWebhookController;
-use App\Http\Controllers\MerchandisingController;
 use App\Http\Controllers\PaddleWebhookController;
 use App\Http\Controllers\SettingsController;
+use App\Http\Controllers\ShopifyConnectionController;
+use App\Http\Controllers\ShopifyWebhookController;
 use App\Http\Controllers\SocialMediaController;
 use App\Http\Controllers\SocialMediaImageController;
 use App\Http\Controllers\SocialMediaTemplateController;
@@ -31,7 +29,10 @@ use App\Http\Controllers\UiLocaleController;
 use App\Http\Controllers\WhatsAppConnectionController;
 use App\Http\Controllers\WhatsAppWebhookController;
 use App\Http\Controllers\WidgetController;
+use App\Http\Controllers\WooCommerceConnectionController;
+use App\Http\Controllers\WooCommerceWebhookController;
 use App\Http\Controllers\WorkspaceController;
+use App\Http\Controllers\WriterAnniversaryController;
 use App\Http\Middleware\RequireSuperAdmin;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
@@ -234,6 +235,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/app/channels/whatsapp/connect', [WhatsAppConnectionController::class, 'store'])->middleware('throttle:10,1')->name('channels.whatsapp.store');
         Route::delete('/app/channels/whatsapp/{connection}', [WhatsAppConnectionController::class, 'disconnect'])->name('channels.whatsapp.disconnect');
         Route::get('/app/social-media', [SocialMediaController::class, 'index'])->name('social-media.index');
+        Route::put('/app/social-media/writer-anniversary', [WriterAnniversaryController::class, 'update'])
+            ->middleware('throttle:20,1')->name('social-media.writer-anniversary.update');
         Route::put('/app/social-media/templates', [SocialMediaTemplateController::class, 'update'])
             ->middleware('throttle:30,1')->name('social-media.templates.update');
         Route::post('/app/social-media/schedules', [SocialMediaController::class, 'store'])

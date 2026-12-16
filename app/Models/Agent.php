@@ -126,6 +126,21 @@ class Agent extends Model
         return $this->hasMany(SocialMediaTemplate::class);
     }
 
+    public function writerAnniversarySchedule(): HasOne
+    {
+        return $this->hasOne(WriterAnniversarySchedule::class);
+    }
+
+    public function writerAnniversaryPosts(): HasMany
+    {
+        return $this->hasMany(WriterAnniversaryPost::class);
+    }
+
+    public function writerAnniversaryAvailable(): bool
+    {
+        return (bool) data_get($this->settings, 'features.writer_anniversary', false);
+    }
+
     public function aiReelSchedules(): HasMany
     {
         return $this->hasMany(AiReelSchedule::class);

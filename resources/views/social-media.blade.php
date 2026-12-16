@@ -35,6 +35,32 @@
         @if($errors->any())
             <div class="social-alert error"><strong>Please check the highlighted settings:</strong><ul>@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>
         @endif
+        @if($writerAnniversaryAvailable)
+            <section class="panel" aria-labelledby="writer-anniversary-heading">
+                <div class="section-heading">
+                    <div><span class="step">★</span><div><h2 id="writer-anniversary-heading">Writer Anniversary</h2><p>Every day, Legatus selects a notable writer born on that date and publishes only a short quote verified word-for-word. Without a trusted source, no post is published.</p></div></div>
+                    <span class="status-pill">{{ $writerAnniversarySchedule?->enabled ? 'Enabled' : 'Disabled' }}</span>
+                </div>
+                <form method="post" action="{{ route('social-media.writer-anniversary.update') }}">
+                    @csrf
+                    @method('PUT')
+                    <input type="hidden" name="enabled" value="0">
+                    <label class="switch-row" for="writer-anniversary-enabled">
+                        <span><strong>Daily publishing</strong><small>The post is sent to every active Facebook, Instagram, Threads and LinkedIn connection.</small></span>
+                        <input id="writer-anniversary-enabled" type="checkbox" name="enabled" value="1" role="switch" @checked((bool) old('enabled', $writerAnniversarySchedule?->enabled)) @disabled(!$canManage)>
+                    </label>
+                    <div class="form-grid two">
+                        <label>Publishing time<input type="time" name="posting_time" value="{{ old('posting_time', $writerAnniversarySchedule?->posting_time ?? '10:00') }}" required @disabled(!$canManage)></label>
+                        <label>Timezone<select name="timezone" @disabled(!$canManage)><option value="Asia/Tbilisi" @selected(old('timezone', $writerAnniversarySchedule?->timezone ?? 'Asia/Tbilisi') === 'Asia/Tbilisi')>Asia/Tbilisi</option><option value="UTC" @selected(old('timezone', $writerAnniversarySchedule?->timezone) === 'UTC')>UTC</option></select></label>
+                    </div>
+                    @if($writerAnniversarySchedule?->last_error)<div class="social-alert error">{{ __('ui.Last attempt was not published:') }} {{ $writerAnniversarySchedule->last_error }}</div>@endif
+                    <div class="template-save-row"><p>If no portrait is available, a neutral literary card is used. When a photo is used, its license and source are retained.</p><button class="btn lime" type="submit" @disabled(!$canManage)>Save</button></div>
+                </form>
+                @if($writerAnniversaryRecentPosts->isNotEmpty())
+                    <div class="schedule-summary"><strong>Recent posts:</strong> {{ $writerAnniversaryRecentPosts->map(fn($post) => $post->anniversary_date->format('d.m').' · '.$post->provider.' · '.$post->status)->join(' | ') }}</div>
+                @endif
+            </section>
+        @endif
         <section class="panel template-panel" aria-labelledby="template-heading">
             <div class="section-heading">
                 <div><span class="step">01</span><div><h2 id="template-heading">Design post templates</h2><p>Facebook, Instagram, Threads and LinkedIn keep independent text, emojis and delivery details.</p></div></div>
