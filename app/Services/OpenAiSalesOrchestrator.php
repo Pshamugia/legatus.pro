@@ -1180,6 +1180,21 @@ class OpenAiSalesOrchestrator
             }
         }
         $usedCollection = collect($used);
+        if (($verifiedDelivery['ok'] ?? false) !== true) {
+            $toolVerifiedDelivery = $usedCollection
+                ->where('name', 'calculate_delivery')
+                ->pluck('result')
+                ->last(fn ($result): bool => is_array($result) && ($result['ok'] ?? false) === true);
+            if (is_array($toolVerifiedDelivery)) {
+                // calculate_delivery can be selected by the model during a
+                // tool round even when the semantic pre-router did not label
+                // the turn as delivery. Treat that successful typed result as
+                // the same verified evidence; otherwise stale product context
+                // can reject the valid delivery answer and force a handoff.
+                $verifiedDelivery = $toolVerifiedDelivery;
+                $deliveryRequestType = 'general_policy';
+            }
+        }
         $fallbackRecommendationCalls = $usedCollection
             ->where('name', 'recommend_products')
             ->filter(fn (array $call): bool => data_get($call, 'result.ok') === true);

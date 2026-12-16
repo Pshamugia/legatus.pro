@@ -563,6 +563,96 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('calculate_delivery', $reply['tools_used']);
     }
 
+    public function test_delivery_tool_selected_after_semantic_routing_cannot_be_blocked_by_prior_product_context(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $product = $agent->products()->firstOrFail();
+        $source = $agent->knowledgeSources()->create([
+            'type' => 'text', 'source_scope' => 'delivery', 'name' => 'Delivery terms',
+            'status' => 'ready', 'progress' => 100,
+        ]);
+        $source->chunks()->create([
+            'agent_id' => $agent->id, 'kind' => 'policy', 'title' => 'Delivery terms',
+            'content' => 'თბილისში მიწოდებას სჭირდება 2 სამუშაო დღე, რეგიონებში 3-5 სამუშაო დღე.',
+            'content_hash' => hash('sha256', 'late-tool-delivery-with-prior-product'),
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'late-tool-delivery-customer',
+            'status' => 'ai',
+            'channel' => 'facebook',
+            'context' => ['last_catalog_product_ids' => [$product->id]],
+        ]);
+        $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => "{$product->name} ხელმისაწვდომია.",
+            'metadata' => ['products' => [['id' => $product->id, 'name' => $product->name]]],
+        ]);
+        $question = 'ახლა რომ შევუკვეთო რამდენ ხანში მომიტანთ?';
+        $conversation->messages()->create(['role' => 'customer', 'content' => $question]);
+
+        config(['services.openai.key' => 'test-key']);
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'missed-delivery-route', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'is_delivery_request' => false,
+                    'delivery_request_type' => 'none',
+                    'is_catalog_follow_up' => false,
+                    'catalog_scope_action' => 'none',
+                    'recommendation_scope' => 'none',
+                    'recommendation_query' => null,
+                    'recommendation_category' => null,
+                    'recommendation_occasion' => null,
+                    'resolved_query' => null,
+                    'resolved_queries' => [],
+                    'referenced_product_id' => $product->id,
+                    'resolved_category' => null,
+                    'catalog_match_scope' => 'exact_identity',
+                    'exclude_product_ids' => [],
+                    'expects_complete_set' => false,
+                ], JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []])
+            ->push(['id' => 'late-delivery-tool', 'output' => [[
+                'type' => 'function_call',
+                'name' => 'calculate_delivery',
+                'call_id' => 'late-delivery-call',
+                'arguments' => json_encode(['city' => 'თბილისი', 'language' => 'ka'], JSON_UNESCAPED_UNICODE),
+            ]], 'usage' => []])
+            ->push(['id' => 'late-delivery-final', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'თბილისში მიწოდებას დაახლოებით 2 სამუშაო დღე სჭირდება.',
+                    'intent' => 'delivery',
+                    'confidence' => .99,
+                    'handoff' => false,
+                    'escalation_reason' => null,
+                    'clarification_next_tool' => null,
+                    'clarification_missing_input' => null,
+                    // Reproduce the production failure: the model carries the
+                    // previously shown product into a policy-only answer.
+                    'product_ids' => [$product->id],
+                    'sources' => [],
+                    'factual_claims' => [[
+                        'type' => 'delivery', 'product_id' => null, 'amount' => null,
+                        'quantity' => null, 'reference' => 'Delivery terms',
+                    ]],
+                ], JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []]);
+
+        $reply = app(OpenAiSalesOrchestrator::class)->respond($agent, $conversation, $question);
+
+        $this->assertSame('delivery', $reply['intent']);
+        $this->assertFalse($reply['handoff']);
+        $this->assertCount(0, $reply['products']);
+        $this->assertStringContainsString('2 სამუშაო დღე', $reply['text']);
+        $this->assertContains('calculate_delivery', $reply['tools_used']);
+        $this->assertNotContains('server_guardrail', $reply['tools_used']);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        Http::assertSentCount(4);
+    }
+
     public function test_semantic_delivery_intent_uses_prior_dialogue_for_an_indirect_follow_up(): void
     {
         $this->seed();
