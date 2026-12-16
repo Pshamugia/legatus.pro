@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\OpenAiTimeBudgetExceededException;
 use App\Models\Agent;
 use App\Models\AgentRun;
 use App\Models\Conversation;
@@ -2473,7 +2474,7 @@ class OpenAiSalesOrchestrator
     {
         $remaining = (int) floor($deadline - microtime(true));
         if ($remaining < 2) {
-            throw new \RuntimeException("The OpenAI workflow exceeded its total time budget before {$stage}.");
+            throw new OpenAiTimeBudgetExceededException("The OpenAI workflow exceeded its total time budget before {$stage}.");
         }
 
         $timeout = min(
@@ -4006,6 +4007,14 @@ class OpenAiSalesOrchestrator
         }
 
         if ($exception instanceof ConnectionException) {
+            return true;
+        }
+
+        // The primary model may successfully request and execute a verified
+        // tenant tool near the end of the shared workflow budget. Preserve
+        // that evidence through the bounded fallback continuation instead of
+        // discarding it and handing the whole conversation to an operator.
+        if ($exception instanceof OpenAiTimeBudgetExceededException) {
             return true;
         }
 

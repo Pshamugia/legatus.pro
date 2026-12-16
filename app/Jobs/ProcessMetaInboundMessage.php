@@ -35,7 +35,12 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
 
     public const TIMEOUT_SECONDS = 150;
 
-    public int $tries = 10;
+    public const ORDERING_RETRY_DELAY_SECONDS = 2;
+
+    // Waiting behind an older turn is normal queue ordering, not a processing
+    // failure. Keep enough attempts to outlive the longest supported earlier
+    // turn; maxExceptions still bounds genuine execution failures.
+    public int $tries = 100;
 
     public int $maxExceptions = 3;
 
@@ -168,7 +173,7 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
                 // Do not let a later turn become the conversation context
                 // before an older message from the same customer is handled.
                 if ($this->hasEarlierPendingInbound($record)) {
-                    $this->release(2);
+                    $this->release(self::ORDERING_RETRY_DELAY_SECONDS);
 
                     return;
                 }

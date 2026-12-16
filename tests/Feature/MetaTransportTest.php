@@ -32,6 +32,17 @@ class MetaTransportTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_inbound_ordering_wait_budget_outlives_the_slowest_supported_turn(): void
+    {
+        $job = new ProcessMetaInboundMessage(1);
+
+        $this->assertGreaterThan(
+            ProcessMetaInboundMessage::TIMEOUT_SECONDS,
+            $job->tries * ProcessMetaInboundMessage::ORDERING_RETRY_DELAY_SECONDS,
+        );
+        $this->assertSame(3, $job->maxExceptions);
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
