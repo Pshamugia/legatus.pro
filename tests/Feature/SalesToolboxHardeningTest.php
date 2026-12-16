@@ -238,6 +238,33 @@ class SalesToolboxHardeningTest extends TestCase
         $this->assertArrayNotHasKey('earliest', $result);
     }
 
+    public function test_manual_delivery_policy_is_not_polluted_by_a_stale_settings_threshold(): void
+    {
+        [$agent, , $conversation] = $this->context();
+        $settings = $agent->settings;
+        data_set($settings, 'delivery_policy.free_delivery_minimum', 60);
+        $agent->update(['settings' => $settings]);
+        $manual = $agent->knowledgeSources()->create([
+            'type' => 'text', 'source_scope' => 'delivery', 'name' => 'Delivery policy',
+            'status' => 'ready', 'progress' => 100,
+        ]);
+        $manual->chunks()->create([
+            'agent_id' => $agent->id, 'kind' => 'policy', 'title' => 'Delivery policy',
+            'content' => 'თბილისი: 6 ლარი / 2 სამუშაო დღე რეგიონი: 9 ლარი / 3-5 სამუშაო დღე უფასო მიწოდება - 70 ლარიდან',
+            'content_hash' => hash('sha256', 'manual-delivery-with-current-threshold'),
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('calculate_delivery', [
+            'city' => 'თბილისი', 'language' => 'ka',
+        ], $agent->fresh(), $conversation);
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame('manual_policy', $result['source']['type']);
+        $this->assertStringContainsString('70 ლარიდან', $result['customer_message']);
+        $this->assertStringNotContainsString('60', $result['customer_message']);
+        $this->assertArrayNotHasKey('free_delivery_minimum', $result);
+    }
+
     public function test_bilingual_delivery_policy_returns_a_natural_single_language_customer_message(): void
     {
         [$agent, , $conversation] = $this->context();

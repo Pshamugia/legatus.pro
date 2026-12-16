@@ -1222,6 +1222,14 @@ class SalesToolbox
         // source. Prefer its published delivery wording over a manually seeded
         // estimate so we never manufacture calendar dates from stale defaults.
         if ($publishedPolicy = $this->publishedDeliveryPolicy($agent, (string) $a['city'], (string) ($a['language'] ?? 'ka'))) {
+            // A manually maintained delivery source is the complete policy the
+            // business explicitly chose to publish. Do not append the legacy
+            // structured threshold from Settings: it may be stale and can
+            // contradict the manually maintained policy shown to customers.
+            if (data_get($publishedPolicy, 'source.type') === 'manual_policy') {
+                return $publishedPolicy;
+            }
+
             return $this->withFreeDeliveryPolicy($agent, $publishedPolicy, (string) ($a['language'] ?? 'ka'));
         }
 
