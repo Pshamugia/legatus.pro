@@ -31,13 +31,13 @@ class WriterAnniversaryTest extends TestCase
     {
         [$user, $agent] = $this->tenant('ordinary-shop');
 
-        $this->actingAs($user)->get(route('social-media.index'))->assertOk()->assertDontSee('Writer Anniversary');
+        $this->actingAs($user)->get(route('social-media.index'))->assertOk()->assertDontSee('Today');
         $this->actingAs($user)->put(route('social-media.writer-anniversary.update'), [
             'enabled' => 0, 'posting_time' => '10:00', 'timezone' => 'Asia/Tbilisi',
         ])->assertNotFound();
 
         $this->artisan('legatus:writer-anniversary-access', ['agent' => $agent->id])->assertSuccessful();
-        $this->actingAs($user)->get(route('social-media.index'))->assertOk()->assertSee('Writer Anniversary');
+        $this->actingAs($user)->get(route('social-media.index'))->assertOk()->assertSee('Today');
     }
 
     public function test_entitled_tenant_can_enable_its_own_daily_schedule(): void
@@ -48,7 +48,8 @@ class WriterAnniversaryTest extends TestCase
 
         $this->actingAs($user)->put(route('social-media.writer-anniversary.update'), [
             'enabled' => 1, 'posting_time' => '09:15', 'timezone' => 'Asia/Tbilisi',
-        ])->assertRedirect()->assertSessionHasNoErrors();
+        ])->assertRedirect()->assertSessionHasNoErrors()
+            ->assertSessionHas('social_success', 'Today is enabled. A post will be prepared every day at the selected time.');
 
         $this->assertDatabaseHas('writer_anniversary_schedules', [
             'agent_id' => $agent->id, 'enabled' => true, 'posting_time' => '09:15', 'timezone' => 'Asia/Tbilisi',
@@ -111,6 +112,8 @@ class WriterAnniversaryTest extends TestCase
 
         $this->assertSame('A precisely verified sentence.', $result['quote']);
         $this->assertSame('Verified Book', $result['product_title']);
+        $this->assertSame('birth', $result['event_type']);
+        $this->assertSame(126, $result['years_ago']);
         $this->assertTrue(data_get($result, 'source_payload.quote_verification.exact_text_match'));
         Http::assertSent(function ($request): bool {
             if (! str_starts_with($request->url(), 'https://query.wikidata.org/')) {
@@ -129,6 +132,48 @@ class WriterAnniversaryTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('No candidate had a quote that could be verified word-for-word');
         (new WriterAnniversaryDiscovery($missingQuote))->discover($agent, CarbonImmutable::parse('2026-12-17'));
+    }
+
+    public function test_discovery_accepts_a_catalogue_authors_death_anniversary(): void
+    {
+        [, $agent] = $this->tenant('death-research');
+        $this->product($agent, 'Death Writer', 'Remembered Book');
+        config()->set('services.openai.key', 'test-key');
+        config()->set('services.openai.model', 'test-model');
+        Http::fake([
+            'https://query.wikidata.org/*' => Http::response(['results' => ['bindings' => [[
+                'person' => ['value' => 'http://www.wikidata.org/entity/Q84'],
+                'personLabel' => ['value' => 'Death Writer'],
+                'birth' => ['value' => '1900-01-01T00:00:00Z'],
+                'death' => ['value' => '1980-12-17T00:00:00Z'],
+                'isGeorgian' => ['value' => 'false'],
+            ]]]]),
+            'https://api.openai.com/v1/responses' => Http::response([
+                'output' => [
+                    ['type' => 'web_search_call', 'action' => ['sources' => [['url' => 'https://www.gutenberg.org/files/84/84-h/84-h.htm']]]],
+                    ['type' => 'message', 'content' => [[
+                        'type' => 'output_text',
+                        'text' => json_encode([
+                            'quote' => 'A remembered verified sentence.', 'language' => 'en',
+                            'source_url' => 'https://www.gutenberg.org/files/84/84-h/84-h.htm',
+                            'source_title' => 'Project Gutenberg edition',
+                        ]),
+                    ]]],
+                ],
+            ]),
+        ]);
+        $ingestion = Mockery::mock(KnowledgeIngestionService::class);
+        $ingestion->shouldReceive('fetchPublicUrl')->once()->andReturn(
+            new Response(new PsrResponse(200, ['Content-Type' => 'text/html'], '<p>A remembered verified sentence.</p>'))
+        );
+
+        $result = (new WriterAnniversaryDiscovery($ingestion))->discover($agent, CarbonImmutable::parse('2026-12-17'));
+
+        $this->assertSame('death', $result['event_type']);
+        $this->assertSame(1980, $result['event_year']);
+        $this->assertSame(46, $result['years_ago']);
+        Http::assertSent(fn ($request): bool => str_starts_with($request->url(), 'https://query.wikidata.org/')
+            && str_contains((string) $request['query'], 'BOUND(?death)'));
     }
 
     public function test_discovery_does_not_research_the_internet_without_an_in_stock_catalogue_author(): void
@@ -169,6 +214,8 @@ class WriterAnniversaryTest extends TestCase
             'agent_id' => $agent->id, 'provider' => 'facebook', 'wikidata_id' => 'Q42', 'status' => 'queued',
         ]);
         $caption = $schedule->posts()->firstOrFail()->caption;
+        $this->assertStringContainsString('📚 დღეს', $caption);
+        $this->assertStringContainsString('ამ რიცხვში 126 წლის წინ დაიბადა Test Writer', $caption);
         $this->assertStringContainsString('Verified Book', $caption);
         $this->assertStringContainsString('https://shop.example/books/verified-book', $caption);
         $this->assertStringNotContainsString('ციტატის წყარო', $caption);
@@ -177,9 +224,33 @@ class WriterAnniversaryTest extends TestCase
         Queue::assertPushed(PublishWriterAnniversaryPost::class, 2);
     }
 
-    public function test_prepare_quietly_skips_a_day_without_an_eligible_catalogue_birthday(): void
+    public function test_prepare_describes_a_death_anniversary_as_years_ago(): void
     {
-        [, $agent] = $this->tenant('no-birthday-today');
+        [, $agent] = $this->tenant('bukinistebi-death');
+        $this->grant($agent);
+        $this->connection($agent, 'facebook');
+        $schedule = $agent->writerAnniversarySchedule()->create([
+            'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'Asia/Tbilisi',
+        ]);
+        $product = $this->product($agent, 'Test Writer', 'Verified Book');
+        $discovery = Mockery::mock(WriterAnniversaryDiscovery::class);
+        $discovery->shouldReceive('discover')->once()->andReturn($this->writer($product, 'death'));
+        $cards = Mockery::mock(WriterAnniversaryCardDesigner::class);
+        $cards->shouldReceive('render')->once()->andReturn('https://legatus.test/social-media/card.jpg');
+        $availability = Mockery::mock(PublicProductAvailabilityVerifier::class);
+        $availability->shouldReceive('verify')->once()->andReturn(true);
+        Queue::fake();
+
+        (new PrepareWriterAnniversary($schedule->id, '2026-12-17'))->handle($discovery, $cards, $availability);
+
+        $post = $schedule->posts()->firstOrFail();
+        $this->assertSame('death', $post->event_type);
+        $this->assertStringContainsString('ამ რიცხვში 46 წლის წინ გარდაიცვალა Test Writer', $post->caption);
+    }
+
+    public function test_prepare_quietly_skips_a_day_without_an_eligible_catalogue_event(): void
+    {
+        [, $agent] = $this->tenant('no-event-today');
         $this->grant($agent);
         $this->connection($agent, 'facebook');
         $schedule = $agent->writerAnniversarySchedule()->create([
@@ -300,10 +371,13 @@ class WriterAnniversaryTest extends TestCase
         ]);
     }
 
-    private function writer(Product $product): array
+    private function writer(Product $product, string $eventType = 'birth'): array
     {
         return [
             'wikidata_id' => 'Q42', 'writer_name' => 'Test Writer', 'birth_year' => 1900, 'death_year' => 1980,
+            'event_type' => $eventType,
+            'event_year' => $eventType === 'death' ? 1980 : 1900,
+            'years_ago' => $eventType === 'death' ? 46 : 126,
             'product_id' => $product->id, 'product_title' => $product->name,
             'product_url' => data_get($product->metadata, 'product_url'),
             'quote' => 'A precisely verified sentence.', 'quote_language' => 'en',

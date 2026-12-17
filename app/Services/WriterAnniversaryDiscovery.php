@@ -30,7 +30,8 @@ class WriterAnniversaryDiscovery
 
     /**
      * @return array{
-     *   wikidata_id:string,writer_name:string,birth_year:int,death_year:?int,product_id:int,
+     *   wikidata_id:string,writer_name:string,birth_year:int,death_year:?int,
+     *   event_type:'birth'|'death',event_year:int,years_ago:int,product_id:int,
      *   product_title:string,product_url:string,
      *   quote:string,quote_language:?string,quote_source_url:string,quote_source_title:string,
      *   biography_source_url:string,image_url:?string,image_source_url:?string,
@@ -119,8 +120,11 @@ WHERE {
   ?person (rdfs:label|skos:altLabel) ?matchedName.
   FILTER(LANG(?matchedName) IN ("ka", "en"))
   FILTER(LCASE(STR(?matchedName)) = LCASE(STR(?catalogAuthorName)))
-  FILTER(MONTH(?birth) = {$month} && DAY(?birth) = {$day})
   OPTIONAL { ?person wdt:P570 ?death. }
+  FILTER(
+    (MONTH(?birth) = {$month} && DAY(?birth) = {$day})
+    || (BOUND(?death) && MONTH(?death) = {$month} && DAY(?death) = {$day})
+  )
   OPTIONAL { ?person wdt:P18 ?image. }
   OPTIONAL {
     ?kaArticle schema:about ?person;
@@ -151,7 +155,7 @@ SPARQL;
             ->all();
 
         return $bindings->groupBy(fn (array $binding): string => (string) data_get($binding, 'person.value'))
-            ->map(function ($bindings): ?array {
+            ->map(function ($bindings) use ($date, $month, $day): ?array {
                 $binding = $bindings->first();
                 $entity = (string) data_get($binding, 'person.value');
                 if (! preg_match('~/entity/(Q\d+)$~', $entity, $match)) {
@@ -163,6 +167,18 @@ SPARQL;
                 if ($name === '' || ! preg_match('/^-?\d{1,6}/', $birth, $birthMatch)) {
                     return null;
                 }
+                $birthYear = (int) $birthMatch[0];
+                $deathYear = preg_match('/^-?\d{1,6}/', $death, $deathMatch) ? (int) $deathMatch[0] : null;
+                $birthMatches = $this->dateMatches($birth, $month, $day);
+                $deathMatches = $this->dateMatches($death, $month, $day);
+                if (! $birthMatches && ! $deathMatches) {
+                    return null;
+                }
+                $eventType = $birthMatches ? 'birth' : 'death';
+                $eventYear = $eventType === 'birth' ? $birthYear : $deathYear;
+                if ($eventYear === null || $eventYear > (int) $date->format('Y')) {
+                    return null;
+                }
 
                 $matchNames = $bindings->flatMap(fn (array $row): array => [
                     (string) data_get($row, 'personLabel.value'),
@@ -172,8 +188,11 @@ SPARQL;
                 return [
                     'wikidata_id' => $match[1],
                     'writer_name' => $name,
-                    'birth_year' => (int) $birthMatch[0],
-                    'death_year' => preg_match('/^-?\d{1,6}/', $death, $deathMatch) ? (int) $deathMatch[0] : null,
+                    'birth_year' => $birthYear,
+                    'death_year' => $deathYear,
+                    'event_type' => $eventType,
+                    'event_year' => $eventYear,
+                    'years_ago' => (int) $date->format('Y') - $eventYear,
                     'biography_source_url' => (string) (data_get($binding, 'article.value') ?: 'https://www.wikidata.org/wiki/'.$match[1]),
                     'image_file' => filled(data_get($binding, 'image.value')) ? (string) data_get($binding, 'image.value') : null,
                     'is_georgian' => filter_var(data_get($binding, 'isGeorgian.value'), FILTER_VALIDATE_BOOL),
@@ -189,6 +208,13 @@ SPARQL;
                     fn (string $name): bool => isset($catalogAuthors[$this->normalizedAuthor($name)])
                 );
             })->unique('wikidata_id')->values()->all();
+    }
+
+    private function dateMatches(string $value, int $month, int $day): bool
+    {
+        return preg_match('/^-?\d{1,6}-(\d{2})-(\d{2})/', $value, $match) === 1
+            && (int) $match[1] === $month
+            && (int) $match[2] === $day;
     }
 
     /** @return array<string,array{author:string,product:Product,product_url:string}> */

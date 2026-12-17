@@ -38,7 +38,7 @@
         @if($writerAnniversaryAvailable)
             <section class="panel" aria-labelledby="writer-anniversary-heading">
                 <div class="section-heading">
-                    <div><span class="step">★</span><div><h2 id="writer-anniversary-heading">Writer Anniversary</h2><p>Every day, Legatus selects a notable writer born on that date and publishes only a short quote verified word-for-word. Without a trusted source, no post is published.</p></div></div>
+                    <div><span class="step">★</span><div><h2 id="writer-anniversary-heading">Today</h2><p>Every day, Legatus checks which in-stock catalogue author was born or died on that date and publishes only a short quote verified word-for-word. Without a trusted source, no post is published.</p></div></div>
                     <span class="status-pill">{{ $writerAnniversarySchedule?->enabled ? 'Enabled' : 'Disabled' }}</span>
                 </div>
                 <form method="post" action="{{ route('social-media.writer-anniversary.update') }}">

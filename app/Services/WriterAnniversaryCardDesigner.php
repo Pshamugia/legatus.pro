@@ -11,7 +11,7 @@ class WriterAnniversaryCardDesigner
     public function render(array $writer): string
     {
         $hash = hash('sha256', json_encode([
-            $writer['wikidata_id'], $writer['writer_name'], $writer['birth_year'], $writer['death_year'], $writer['image_url'], 'v2',
+            $writer['wikidata_id'], $writer['writer_name'], $writer['birth_year'], $writer['death_year'], $writer['image_url'], 'v3',
         ]));
         $path = 'social-media/'.$hash.'.jpg';
         if (Storage::disk('public')->exists($path)) {
@@ -41,11 +41,11 @@ class WriterAnniversaryCardDesigner
         $years = (string) $writer['birth_year'].' - '.($writer['death_year'] ?? '');
         $font = public_path('fonts/bpg_boxo-boxo.ttf');
         if (is_file($font) && function_exists('imagettftext')) {
-            imagettftext($canvas, 28, 0, 54, 860, $lime, $font, 'დღის იუბილარი');
+            imagettftext($canvas, 28, 0, 54, 860, $lime, $font, 'დღეს');
             $this->fittedText($canvas, (string) $writer['writer_name'], $font, 46, 28, 54, 935, 972, $white);
             imagettftext($canvas, 26, 0, 54, 1035, $lime, $font, $years);
         } else {
-            imagestring($canvas, 5, 54, 850, 'WRITER ANNIVERSARY', $white);
+            imagestring($canvas, 5, 54, 850, 'TODAY', $white);
             imagestring($canvas, 5, 54, 930, mb_substr((string) $writer['writer_name'], 0, 40), $white);
             imagestring($canvas, 4, 54, 1000, $years, $lime);
         }

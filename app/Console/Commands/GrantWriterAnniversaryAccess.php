@@ -9,7 +9,7 @@ class GrantWriterAnniversaryAccess extends Command
 {
     protected $signature = 'legatus:writer-anniversary-access {agent : Agent ID} {--revoke : Remove access and disable the schedule}';
 
-    protected $description = 'Grant or revoke the tenant-scoped Writer Anniversary feature';
+    protected $description = 'Grant or revoke the tenant-scoped Today feature';
 
     public function handle(): int
     {
@@ -22,8 +22,8 @@ class GrantWriterAnniversaryAccess extends Command
         }
 
         $this->info($this->option('revoke')
-            ? "Writer Anniversary access revoked for agent {$agent->id}."
-            : "Writer Anniversary access granted for agent {$agent->id}; the schedule remains off until enabled in the dashboard.");
+            ? "Today access revoked for agent {$agent->id}."
+            : "Today access granted for agent {$agent->id}; the schedule remains off until enabled in the dashboard.");
 
         return self::SUCCESS;
     }

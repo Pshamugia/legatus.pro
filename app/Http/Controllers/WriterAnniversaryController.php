@@ -25,7 +25,7 @@ class WriterAnniversaryController extends Controller
             ->whereIn('provider', SocialMediaTemplateService::PROVIDERS)
             ->where('status', 'active')->get()->contains->isActive()) {
             throw ValidationException::withMessages([
-                'enabled' => 'Connect at least one active social account before enabling Writer Anniversary.',
+                'enabled' => 'Connect at least one active social account before enabling Today.',
             ]);
         }
 
@@ -37,7 +37,7 @@ class WriterAnniversaryController extends Controller
         ]);
 
         return back()->with('social_success', $enabled
-            ? 'Writer Anniversary is enabled. A post will be prepared every day at the selected time.'
-            : 'Writer Anniversary is disabled.');
+            ? 'Today is enabled. A post will be prepared every day at the selected time.'
+            : 'Today is disabled.');
     }
 }

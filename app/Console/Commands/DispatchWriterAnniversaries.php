@@ -10,7 +10,7 @@ class DispatchWriterAnniversaries extends Command
 {
     protected $signature = 'legatus:dispatch-writer-anniversaries';
 
-    protected $description = 'Queue due Writer Anniversary research and publishing runs';
+    protected $description = 'Queue due Today research and publishing runs';
 
     public function handle(): int
     {
@@ -30,7 +30,7 @@ class DispatchWriterAnniversaries extends Command
             $dispatched++;
         });
 
-        $this->info("Queued {$dispatched} Writer Anniversary run(s).");
+        $this->info("Queued {$dispatched} Today run(s).");
 
         return self::SUCCESS;
     }

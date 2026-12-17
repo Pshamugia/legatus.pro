@@ -71,6 +71,9 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
                     'product_id' => $writer['product_id'],
                     'wikidata_id' => $writer['wikidata_id'],
                     'writer_name' => $writer['writer_name'],
+                    'event_type' => $writer['event_type'],
+                    'event_year' => $writer['event_year'],
+                    'years_ago' => $writer['years_ago'],
                     'product_title' => $writer['product_title'],
                     'product_url' => $writer['product_url'],
                     'birth_year' => $writer['birth_year'],
@@ -105,15 +108,18 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
     private function caption(array $writer, string $provider): string
     {
         $years = $writer['birth_year'].'–'.($writer['death_year'] ?? 'დღემდე');
+        $event = $writer['event_type'] === 'death' ? 'გარდაიცვალა' : 'დაიბადა';
+        $elapsed = (int) $writer['years_ago'] === 0 ? 'წელს' : "{$writer['years_ago']} წლის წინ";
+        $eventLine = "ამ რიცხვში {$elapsed} {$event} {$writer['writer_name']} ({$years}).";
         if ($provider === 'threads') {
-            $caption = "📚 დღის იუბილარი\n{$writer['writer_name']} ({$years})"
+            $caption = "📚 დღეს\n{$eventLine}"
                 ."\n\n„{$writer['quote']}“"
                 ."\n\n📖 {$writer['product_title']}\n{$writer['product_url']}";
             throw_if(mb_strlen($caption) > 500, new \RuntimeException('The writer anniversary offer exceeds the Threads limit.'));
 
             return $caption;
         }
-        $caption = "📚 დღის იუბილარი\n\nდღეს დაიბადა {$writer['writer_name']} ({$years})."
+        $caption = "📚 დღეს\n\n{$eventLine}"
             ."\n\n„{$writer['quote']}“\n— {$writer['writer_name']}"
             ."\n\nამ ავტორის წიგნი ჩვენს მაღაზიაში:"
             ."\n📖 {$writer['product_title']}\n{$writer['product_url']}";
