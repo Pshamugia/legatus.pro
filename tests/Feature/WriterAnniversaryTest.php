@@ -58,21 +58,21 @@ class WriterAnniversaryTest extends TestCase
 
     public function test_due_dispatch_is_queued_once_per_day(): void
     {
-        CarbonImmutable::setTestNow('2026-12-17 10:05:00');
-        [, $agent] = $this->tenant('bukinistebi-dispatch');
-        $this->grant($agent);
-        $schedule = $agent->writerAnniversarySchedule()->create([
-            'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'UTC',
-        ]);
-        Queue::fake();
+        $this->travelTo(CarbonImmutable::parse('2026-12-17 10:05:00', 'UTC'), function (): void {
+            [, $agent] = $this->tenant('bukinistebi-dispatch');
+            $this->grant($agent);
+            $schedule = $agent->writerAnniversarySchedule()->create([
+                'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'UTC',
+            ]);
+            Queue::fake();
 
-        $this->artisan('legatus:dispatch-writer-anniversaries')->assertSuccessful();
-        $this->artisan('legatus:dispatch-writer-anniversaries')->assertSuccessful();
+            $this->artisan('legatus:dispatch-writer-anniversaries')->assertSuccessful();
+            $this->artisan('legatus:dispatch-writer-anniversaries')->assertSuccessful();
 
-        Queue::assertPushed(PrepareWriterAnniversary::class, 1);
-        Queue::assertPushed(fn (PrepareWriterAnniversary $job) => $job->scheduleId === $schedule->id
-            && $job->anniversaryDate === '2026-12-17');
-        CarbonImmutable::setTestNow();
+            Queue::assertPushed(PrepareWriterAnniversary::class, 1);
+            Queue::assertPushed(fn (PrepareWriterAnniversary $job) => $job->scheduleId === $schedule->id
+                && $job->anniversaryDate === '2026-12-17');
+        });
     }
 
     public function test_discovery_accepts_only_a_quote_present_word_for_word_in_a_cited_trusted_source(): void
