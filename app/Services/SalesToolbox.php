@@ -531,6 +531,7 @@ class SalesToolbox
                     '_matched_groups' => $this->productMatchedGroupCount($product, $termGroups),
                     '_matched_name_groups' => $this->textMatchedGroupCount((string) $product->name, $requiredNameTermGroups),
                     '_matched_entity_groups' => $entityFamilyMatch ? $this->entityIdentityMatchCount($product, $termGroups) : 0,
+                    '_matched_named_entity_groups' => $entityFamilyMatch ? $this->namedEntityIdentityMatchCount($product, $termGroups) : 0,
                     '_matched_identity_groups' => $identityMatch
                         ? $this->productIdentityMatchCount($product, $termGroups) : 0,
                 ];
@@ -564,10 +565,17 @@ class SalesToolbox
         }
         if ($entityFamilyMatch && $termGroups !== []) {
             // Entity-family requests (series, author, brand, etc.) need the
-            // complete named identity in a verified identity field. A word
-            // appearing only in a description is not evidence of membership.
+            // named entity in a verified identity field. Extra requested
+            // product attributes may live in other verified catalog fields:
+            // for example, an author belongs in `author` while a requested
+            // product type may be present only in the title or taxonomy.
+            // Require every query group to match the complete product before
+            // allowing that split evidence; a description-only coincidence
+            // still cannot establish entity-family membership by itself.
             $presented = $presented->filter(
-                fn (array $product): bool => $product['_matched_entity_groups'] === count($termGroups),
+                fn (array $product): bool => $product['_matched_entity_groups'] === count($termGroups)
+                    || ($product['_matched_named_entity_groups'] > 0
+                        && $product['_matched_groups'] === count($termGroups)),
             );
         }
         if ($identityMatch && $termGroups !== []) {
@@ -596,7 +604,7 @@ class SalesToolbox
             ])
             ->take(max(1, min($limit, 50)))
             ->map(function (array $product): array {
-                unset($product['_available_stock'], $product['_search_score'], $product['_matched_groups'], $product['_matched_name_groups'], $product['_matched_entity_groups'], $product['_matched_identity_groups']);
+                unset($product['_available_stock'], $product['_search_score'], $product['_matched_groups'], $product['_matched_name_groups'], $product['_matched_entity_groups'], $product['_matched_named_entity_groups'], $product['_matched_identity_groups']);
 
                 return $product;
             })
@@ -2190,6 +2198,21 @@ class SalesToolbox
     {
         return collect($this->productIdentityFields($product))
             ->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
+            ->map(fn ($value): int => $this->textMatchedGroupCount((string) $value, $termGroups))
+            ->max() ?? 0;
+    }
+
+    private function namedEntityIdentityMatchCount($product, array $termGroups): int
+    {
+        $metadata = (array) $product->metadata;
+
+        return collect([
+            data_get($metadata, 'author'),
+            data_get($metadata, 'series'),
+            data_get($metadata, 'brand'),
+            data_get($metadata, 'creator'),
+            data_get($metadata, 'manufacturer'),
+        ])->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
             ->map(fn ($value): int => $this->textMatchedGroupCount((string) $value, $termGroups))
             ->max() ?? 0;
     }

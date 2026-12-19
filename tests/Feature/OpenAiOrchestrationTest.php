@@ -3778,7 +3778,7 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('public_comment_catalog_review', collect(AgentRun::latest('id')->firstOrFail()->tools_used)->pluck('name')->all());
     }
 
-    public function test_empty_broad_social_catalog_search_goes_to_human_without_sending_a_robotic_reply(): void
+    public function test_empty_broad_social_catalog_search_still_sends_a_grounded_reply(): void
     {
         $this->seed();
         $agent = Agent::firstOrFail();
@@ -3831,14 +3831,16 @@ class OpenAiOrchestrationTest extends TestCase
             'facebook-multiple-authors-empty-1',
         );
 
-        $this->assertTrue($result['handoff']);
-        $this->assertNull($result['text']);
-        $this->assertArrayNotHasKey('message_id', $result);
-        $this->assertSame('human', $conversation->fresh()->status);
-        $this->assertSame('high', $conversation->fresh()->priority);
-        $this->assertSame(0, $conversation->messages()->where('role', 'assistant')->count());
+        $this->assertFalse($result['handoff']);
+        $this->assertSame(
+            "I couldn't verify the selection in that category right now. I don't want to incorrectly tell you we don't have it.",
+            $result['text'],
+        );
+        $this->assertArrayHasKey('message_id', $result);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertSame(1, $conversation->messages()->where('role', 'assistant')->count());
         $this->assertSame(1, $conversation->messages()->where('role', 'customer')->count());
-        $this->assertContains('direct_social_catalog_review', collect(AgentRun::latest('id')->firstOrFail()->tools_used)->pluck('name')->all());
+        $this->assertNotContains('direct_social_catalog_review', collect(AgentRun::latest('id')->firstOrFail()->tools_used)->pluck('name')->all());
     }
 
     public function test_any_public_comment_handoff_never_creates_an_assistant_message(): void

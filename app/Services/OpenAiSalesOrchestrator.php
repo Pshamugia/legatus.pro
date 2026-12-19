@@ -1790,27 +1790,12 @@ class OpenAiSalesOrchestrator
             $escalationReason = null;
         }
 
-        if ($broadLookupMiss
-            && $this->isDirectSocialConversation($conversation)
-            && $agent->humanHandoffEnabled()
-            && $conversation->fresh()->status !== 'human') {
-            // An empty entity-family lookup is not strong enough evidence to
-            // tell a social customer that the business has none. Stop before
-            // posting a generic limitation and leave the verified search trace
-            // for a person to review.
-            $reason = 'No matching catalog item was verified for a direct social conversation.';
-            $this->forceHandoff(
-                $conversation,
-                $reason,
-                'Review every independently requested catalog target and reply from the current catalog or storefront.',
-            );
-            $data = $this->handoffReply('', $reason, ['direct_social_catalog_review']);
-            $escalationReason = null;
-            $used[] = ['name' => 'direct_social_catalog_review', 'arguments' => [], 'result' => ['ok' => true]];
-        } elseif ($broadLookupMiss && $conversation->fresh()->status !== 'human') {
+        if ($broadLookupMiss && $conversation->fresh()->status !== 'human') {
             // An empty genre/category search does not prove that the business
             // has no such products, especially when language and topic were
-            // combined into an unsearchable phrase.
+            // combined into an unsearchable phrase. Direct social customers
+            // must still receive this grounded answer rather than being left
+            // with a silent handoff.
             $data['text'] = $this->usesGeorgianForShortTurn($conversation, $message)
                 ? 'ამ კატეგორიის არჩევანი ახლა ვერ გადავამოწმე. არ მინდა არასწორად გითხრათ, რომ არ გვაქვს.'
                 : "I couldn't verify the selection in that category right now. I don't want to incorrectly tell you we don't have it.";

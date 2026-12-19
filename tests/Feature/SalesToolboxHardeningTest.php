@@ -19,6 +19,31 @@ class SalesToolboxHardeningTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_entity_family_search_combines_verified_author_with_product_type_fields(): void
+    {
+        [$agent, $product, $conversation] = $this->context(stock: 1);
+        $product->update([
+            'name' => 'კონკია და სხვა ზღაპრები',
+            'sku' => '2630',
+            'search_text' => 'კონკია და სხვა ზღაპრები 2630 შარლ პერო ზღაპარი საბავშვო',
+            'metadata' => [
+                'author' => 'შარლ პერო',
+                'taxonomy' => ['ზღაპარი', 'საბავშვო'],
+            ],
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'შარლ პეროს ზღაპრები',
+            'category' => null,
+            'language' => null,
+            'match_scope' => 'entity_family',
+            'max_price' => null,
+            'exclude_product_ids' => [],
+        ], $agent, $conversation);
+
+        $this->assertSame([$product->id], collect($result['products'])->pluck('id')->all());
+    }
+
     public function test_catalog_language_is_a_tenant_scoped_filter_not_part_of_the_product_query(): void
     {
         [$agent, $product, $conversation] = $this->context(stock: 4);
