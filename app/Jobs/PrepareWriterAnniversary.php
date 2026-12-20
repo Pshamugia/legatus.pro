@@ -12,8 +12,9 @@ use Carbon\Carbon;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
 {
@@ -101,8 +102,26 @@ class PrepareWriterAnniversary implements ShouldBeUnique, ShouldQueue
     public function failed(?\Throwable $exception): void
     {
         WriterAnniversarySchedule::query()->whereKey($this->scheduleId)->update([
-            'last_error' => Str::limit($exception?->getMessage() ?: 'Writer research failed.', 2000, ''),
+            'last_error' => $this->failureCode($exception),
         ]);
+    }
+
+    private function failureCode(?\Throwable $exception): string
+    {
+        if ($exception instanceof ConnectionException) {
+            return 'research_temporarily_unavailable';
+        }
+        if ($exception instanceof RequestException) {
+            $status = $exception->response->status();
+            if ($status === 429 || $status >= 500) {
+                return 'research_temporarily_unavailable';
+            }
+        }
+        if ($exception?->getMessage() === 'No active social publishing connection is available.') {
+            return 'publishing_connection_unavailable';
+        }
+
+        return 'writer_research_failed';
     }
 
     private function caption(array $writer, string $provider): string

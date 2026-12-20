@@ -38,6 +38,17 @@ class WriterAnniversaryTest extends TestCase
 
         $this->artisan('legatus:writer-anniversary-access', ['agent' => $agent->id])->assertSuccessful();
         $this->actingAs($user)->get(route('social-media.index'))->assertOk()->assertSee('Today');
+
+        $agent->writerAnniversarySchedule()->create([
+            'enabled' => true,
+            'posting_time' => '10:00',
+            'timezone' => 'Asia/Tbilisi',
+            'last_error' => 'HTTP 503 <!DOCTYPE html> provider-token=must-not-leak',
+        ]);
+        $this->actingAs($user)->get(route('social-media.index'))->assertOk()
+            ->assertSee('Today could not complete its last research attempt. Legatus will try again automatically.')
+            ->assertDontSee('DOCTYPE html')
+            ->assertDontSee('must-not-leak');
     }
 
     public function test_entitled_tenant_can_enable_its_own_daily_schedule(): void
@@ -81,14 +92,18 @@ class WriterAnniversaryTest extends TestCase
         $this->product($agent, 'Test Writer', 'Verified Book');
         config()->set('services.openai.key', 'test-key');
         config()->set('services.openai.model', 'test-model');
-        Http::fake([
-            'https://query.wikidata.org/*' => Http::response(['results' => ['bindings' => [[
+        $wikidata = ['results' => ['bindings' => [[
                 'person' => ['value' => 'http://www.wikidata.org/entity/Q42'],
                 'personLabel' => ['value' => 'Test Writer'],
                 'birth' => ['value' => '1900-12-17T00:00:00Z'],
                 'death' => ['value' => '1980-01-01T00:00:00Z'],
                 'isGeorgian' => ['value' => 'false'],
-            ]]]]),
+            ]]]];
+        Http::fake([
+            'https://query.wikidata.org/*' => Http::sequence()
+                ->push('<!DOCTYPE html> temporarily unavailable', 503)
+                ->push($wikidata)
+                ->push($wikidata),
             'https://api.openai.com/v1/responses' => Http::response([
                 'output' => [
                     ['type' => 'web_search_call', 'action' => ['sources' => [['url' => 'https://www.gutenberg.org/files/42/42-h/42-h.htm']]]],
@@ -115,6 +130,9 @@ class WriterAnniversaryTest extends TestCase
         $this->assertSame('birth', $result['event_type']);
         $this->assertSame(126, $result['years_ago']);
         $this->assertTrue(data_get($result, 'source_payload.quote_verification.exact_text_match'));
+        $this->assertSame(2, collect(Http::recorded())->filter(
+            fn (array $pair): bool => str_starts_with($pair[0]->url(), 'https://query.wikidata.org/')
+        )->count());
         Http::assertSent(function ($request): bool {
             if (! str_starts_with($request->url(), 'https://query.wikidata.org/')) {
                 return false;
@@ -132,6 +150,21 @@ class WriterAnniversaryTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('No candidate had a quote that could be verified word-for-word');
         (new WriterAnniversaryDiscovery($missingQuote))->discover($agent, CarbonImmutable::parse('2026-12-17'));
+    }
+
+    public function test_failed_prepare_persists_only_a_safe_error_code(): void
+    {
+        [, $agent] = $this->tenant('safe-today-failure');
+        $this->grant($agent);
+        $schedule = $agent->writerAnniversarySchedule()->create([
+            'enabled' => true, 'posting_time' => '10:00', 'timezone' => 'UTC',
+        ]);
+
+        (new PrepareWriterAnniversary($schedule->id, '2026-12-17'))->failed(
+            new \RuntimeException('HTTP 503 <!DOCTYPE html> provider-token=must-not-leak')
+        );
+
+        $this->assertSame('writer_research_failed', $schedule->fresh()->last_error);
     }
 
     public function test_discovery_accepts_a_catalogue_authors_death_anniversary(): void

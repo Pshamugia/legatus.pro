@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\Agent;
 use App\Models\Product;
 use Carbon\CarbonInterface;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -290,7 +292,7 @@ SPARQL;
             throw new \RuntimeException('The model did not cite the proposed quote source in its web-search evidence.');
         }
 
-        $source = $this->ingestion->fetchPublicUrl($sourceUrl, ['Accept' => 'text/html, text/plain'], 20, 1);
+        $source = $this->ingestion->fetchPublicUrl($sourceUrl, ['Accept' => 'text/html, text/plain'], 20, 3);
         if (! $source->successful()) {
             throw new \RuntimeException('The cited quote source could not be opened.');
         }
@@ -333,16 +335,20 @@ SPARQL;
             return $empty;
         }
 
-        $payload = $this->wikimediaRequest('https://commons.wikimedia.org')
-            ->get('/w/api.php', [
-                'action' => 'query',
-                'format' => 'json',
-                'prop' => 'imageinfo',
-                'iiprop' => 'url|extmetadata',
-                'iiurlwidth' => 1400,
-                'iiextmetadatafilter' => 'Artist|LicenseShortName|UsageTerms|Credit',
-                'titles' => 'File:'.$filename,
-            ])->throw()->json();
+        try {
+            $payload = $this->wikimediaRequest('https://commons.wikimedia.org')
+                ->get('/w/api.php', [
+                    'action' => 'query',
+                    'format' => 'json',
+                    'prop' => 'imageinfo',
+                    'iiprop' => 'url|extmetadata',
+                    'iiurlwidth' => 1400,
+                    'iiextmetadatafilter' => 'Artist|LicenseShortName|UsageTerms|Credit',
+                    'titles' => 'File:'.$filename,
+                ])->throw()->json();
+        } catch (ConnectionException|RequestException) {
+            return $empty;
+        }
         $page = collect((array) data_get($payload, 'query.pages', []))->first();
         $info = data_get($page, 'imageinfo.0', []);
         $license = trim(strip_tags((string) (data_get($info, 'extmetadata.LicenseShortName.value') ?: data_get($info, 'extmetadata.UsageTerms.value'))));
@@ -482,7 +488,7 @@ PROMPT;
     {
         return Http::baseUrl($baseUrl)->withHeaders([
             'User-Agent' => 'LegatusWriterAnniversary/1.0 (https://legatus.pro; info@legatus.pro)',
-        ])->connectTimeout(5)->timeout(30)->retry(1, 300);
+        ])->connectTimeout(5)->timeout(30)->retry(3, fn (int $attempt): int => $attempt * 500, $this->retryTransientFailure(...));
     }
 
     private function openAiRequest(): PendingRequest
@@ -491,6 +497,21 @@ PROMPT;
         throw_if($key === '', new \RuntimeException('OpenAI is not configured for writer anniversary research.'));
 
         return Http::baseUrl('https://api.openai.com/v1')->withToken($key)->acceptJson()
-            ->connectTimeout((int) config('services.openai.connect_timeout', 5))->timeout(90)->retry(1, 500);
+            ->connectTimeout((int) config('services.openai.connect_timeout', 5))->timeout(90)
+            ->retry(2, 500, $this->retryTransientFailure(...));
+    }
+
+    private function retryTransientFailure(\Throwable $exception): bool
+    {
+        if ($exception instanceof ConnectionException) {
+            return true;
+        }
+        if (! $exception instanceof RequestException) {
+            return false;
+        }
+
+        $status = $exception->response->status();
+
+        return $status === 429 || $status >= 500;
     }
 }

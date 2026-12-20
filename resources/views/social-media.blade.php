@@ -53,7 +53,7 @@
                         <label>Publishing time<input type="time" name="posting_time" value="{{ old('posting_time', $writerAnniversarySchedule?->posting_time ?? '10:00') }}" required @disabled(!$canManage)></label>
                         <label>Timezone<select name="timezone" @disabled(!$canManage)><option value="Asia/Tbilisi" @selected(old('timezone', $writerAnniversarySchedule?->timezone ?? 'Asia/Tbilisi') === 'Asia/Tbilisi')>Asia/Tbilisi</option><option value="UTC" @selected(old('timezone', $writerAnniversarySchedule?->timezone) === 'UTC')>UTC</option></select></label>
                     </div>
-                    @if($writerAnniversarySchedule?->last_error)<div class="social-alert error">{{ __('ui.Last attempt was not published:') }} {{ $writerAnniversarySchedule->last_error }}</div>@endif
+                    @if($writerAnniversarySchedule?->last_error)<div class="social-alert error">{{ __('ui.Today could not complete its last research attempt. Legatus will try again automatically.') }}</div>@endif
                     <div class="template-save-row"><p>If no portrait is available, a neutral literary card is used. When a photo is used, its license and source are retained.</p><button class="btn lime" type="submit" @disabled(!$canManage)>Save</button></div>
                 </form>
                 @if($writerAnniversaryRecentPosts->isNotEmpty())

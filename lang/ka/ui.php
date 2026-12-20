@@ -10,6 +10,7 @@ return [
     'Publishing time' => 'გამოქვეყნების დრო',
     'Timezone' => 'დროის სარტყელი',
     'Last attempt was not published:' => 'ბოლო მცდელობა არ გამოქვეყნდა:',
+    'Today could not complete its last research attempt. Legatus will try again automatically.' => '„დღეს“-ის ბოლო კვლევა ვერ დასრულდა. Legatus ავტომატურად ხელახლა სცდის.',
     'If no portrait is available, a neutral literary card is used. When a photo is used, its license and source are retained.' => 'თუ პორტრეტი არ მოიძებნა, გამოიყენება ნეიტრალური ლიტერატურული ქარდი. ფოტოს გამოყენებისას მისი ლიცენზია და წყარო ინახება.',
     'Recent posts:' => 'ბოლო პოსტები:',
     'Writer Anniversary is enabled. A post will be prepared every day at the selected time.' => '„დღის იუბილარი“ ჩაირთო. პოსტი ყოველდღე არჩეულ დროს მომზადდება.',
