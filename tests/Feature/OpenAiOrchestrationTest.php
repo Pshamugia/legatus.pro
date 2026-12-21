@@ -280,6 +280,92 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('guardrail_repair', $response->json('tools_used'));
     }
 
+    public function test_rejected_clarification_does_not_blame_customer_or_repeat_rephrase_loop(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->update(['settings' => array_merge($agent->settings ?? [], [
+            'catalog_search_url' => 'https://example.com/search?q={query}',
+        ])]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'clarification-boundary-repair',
+            'status' => 'ai',
+            'channel' => 'facebook',
+        ]);
+        $conversation->messages()->create([
+            'role' => 'assistant',
+            'content' => 'მოთხოვნა სხვა ფორმით მომწერეთ.',
+            'metadata' => ['tools_used' => ['clarification_boundary']],
+        ]);
+        config(['services.openai.key' => 'test-key']);
+
+        $invalidClarification = [
+            'text' => 'სხვა ფორმით დაწერეთ.',
+            'is_existing_order_request' => false,
+            'existing_order_request_evidence' => null,
+            'intent' => 'clarification',
+            'confidence' => .95,
+            'handoff' => false,
+            'escalation_reason' => null,
+            'clarification_next_tool' => 'lookup_branches',
+            'clarification_missing_input' => 'city',
+            'product_ids' => [],
+            'sources' => [],
+            'factual_claims' => [],
+        ];
+
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'repeat-boundary-context', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'is_existing_order_request' => false,
+                    'existing_order_request_evidence' => null,
+                    'is_delivery_request' => false,
+                    'delivery_request_type' => 'none',
+                    'is_human_request' => false,
+                    'human_request_evidence' => null,
+                    'requested_discount_percent' => null,
+                    'discount_request_evidence' => null,
+                    'is_business_knowledge_request' => false,
+                    'knowledge_query' => null,
+                    'knowledge_scope' => null,
+                    'is_catalog_follow_up' => false,
+                    'catalog_scope_action' => 'none',
+                    'recommendation_scope' => 'none',
+                    'recommendation_query' => null,
+                    'recommendation_category' => null,
+                    'recommendation_occasion' => null,
+                    'resolved_query' => null,
+                    'resolved_queries' => [],
+                    'referenced_product_id' => null,
+                    'resolved_category' => null,
+                    'product_language' => null,
+                    'catalog_match_scope' => 'exact_identity',
+                    'exclude_product_ids' => [],
+                    'expects_complete_set' => false,
+                ])]],
+            ]], 'usage' => []])
+            ->push(['id' => 'invalid-clarification', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode($invalidClarification, JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []])
+            ->push(['id' => 'invalid-clarification-repair', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode($invalidClarification, JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []]);
+
+        $reply = app(OpenAiSalesOrchestrator::class)->respond($agent, $conversation, 'როგორი ფორმით?');
+
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame(
+            'არავითარი სხვა ფორმით მოწერა არ არის საჭირო — წინა მითითება არასწორი იყო. თქვენი ტექსტი გასაგებია.',
+            $reply['text'],
+        );
+        $this->assertStringNotContainsString('მომწერეთ', $reply['text']);
+        $this->assertContains('clarification_boundary', $reply['tools_used']);
+    }
+
     public function test_delivery_question_is_answered_from_manual_knowledge_even_when_model_skips_tools(): void
     {
         $this->seed();

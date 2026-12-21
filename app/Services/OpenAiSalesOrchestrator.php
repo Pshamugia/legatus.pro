@@ -63,7 +63,7 @@ class OpenAiSalesOrchestrator
 
             return $agent->humanHandoffEnabled()
                 ? $this->handoffReply('ამ მოთხოვნაზე ავტომატურად ვერ დაგეხმარებით. საუბარს უსაფრთხოდ გადავცემ ოპერატორს.', $reason, ['moderation'])
-                : $this->unavailableReply('ამ მოთხოვნაზე ავტომატურად ვერ დაგეხმარებით. შეგიძლიათ სხვა ფორმით დამისვათ კითხვა.', ['moderation']);
+                : $this->unavailableReply('ამ მოთხოვნაზე უსაფრთხოების შეზღუდვის გამო ავტომატურად ვერ დაგეხმარებით.', ['moderation']);
         }
 
         $used = [];
@@ -1746,14 +1746,19 @@ class OpenAiSalesOrchestrator
                 // with an operator transfer for a malformed clarification draft.
                 $georgian = $this->usesGeorgianForShortTurn($conversation, $message);
                 $wholesale = ($data['intent'] ?? null) === 'wholesale';
+                $repeatedBoundary = $this->previousAssistantUsedClarificationBoundary($conversation);
                 $data = [
                     'text' => $wholesale
                         ? ($georgian
                             ? 'საბითუმო მოთხოვნის დაზუსტებაში დაგეხმარებით. რომელი პროდუქტი ან მომსახურება და რა რაოდენობა გაინტერესებთ?'
                             : 'I can help clarify the wholesale request. Which product or service and what quantity do you need?')
-                        : ($georgian
-                            ? 'მოთხოვნა სხვა ფორმით მომწერეთ და დადასტურებული ინფორმაციის ფარგლებში დაგეხმარებით.'
-                            : 'Please rephrase the request and I will help using verified business information.'),
+                        : ($repeatedBoundary
+                            ? ($georgian
+                                ? 'არავითარი სხვა ფორმით მოწერა არ არის საჭირო — წინა მითითება არასწორი იყო. თქვენი ტექსტი გასაგებია.'
+                                : 'You do not need to rephrase anything—the previous instruction was incorrect. Your message is clear.')
+                            : ($georgian
+                                ? 'თქვენი ტექსტი გასაგებია და სხვა ფორმით მოწერა საჭირო არ არის. პასუხის მომზადებისას ტექნიკური შეცდომა მოხდა.'
+                                : 'Your message is clear and does not need to be rephrased. A technical error occurred while preparing the answer.')),
                     'intent' => $wholesale ? 'wholesale' : 'conversation',
                     'confidence' => 1,
                     'handoff' => false,
@@ -3017,6 +3022,17 @@ class OpenAiSalesOrchestrator
             && preg_match('/[\x{10A0}-\x{10FF}]/u', $recentCustomerText) === 1;
     }
 
+    private function previousAssistantUsedClarificationBoundary(Conversation $conversation): bool
+    {
+        $latestAssistant = $conversation->messages()
+            ->where('role', 'assistant')
+            ->latest('id')
+            ->first();
+
+        return collect(data_get($latestAssistant?->metadata, 'tools_used', []))
+            ->contains('clarification_boundary');
+    }
+
     private function history(Conversation $conversation, string $currentInput): array
     {
         $messages = $conversation->messages()->latest('id')->limit(16)->get()->reverse()->values();
@@ -3779,8 +3795,8 @@ class OpenAiSalesOrchestrator
     private function safeUnavailableText(string $customerMessage): string
     {
         return preg_match('/[\x{10A0}-\x{10FF}]/u', $customerMessage)
-            ? 'ამ პასუხის სანდოდ გადამოწმება ვერ შევძელი. შეგიძლიათ კითხვა დამიზუსტოთ ან სხვა ფორმით დამისვათ.'
-            : 'I could not verify this answer reliably. Please clarify the request or ask it another way.';
+            ? 'ამ პასუხის სანდოდ გადამოწმება ტექნიკური შეფერხების გამო ვერ შევძელი.'
+            : 'I could not verify this answer reliably because of a technical problem.';
     }
 
     private function groundedSources(Agent $agent, Collection $used): array
