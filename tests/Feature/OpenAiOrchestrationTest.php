@@ -649,6 +649,97 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('calculate_delivery', $reply['tools_used']);
     }
 
+    public function test_named_products_and_delivery_are_verified_and_totalled_in_one_answer(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $first = $agent->products()->create([
+            'name' => 'არისტოტელი — ყველაფერი', 'price' => 12, 'stock' => 2, 'is_active' => true,
+        ]);
+        $second = $agent->products()->create([
+            'name' => 'კაკაბის მოგზაურობა', 'price' => 17, 'stock' => 2, 'is_active' => true,
+        ]);
+        $source = $agent->knowledgeSources()->create([
+            'type' => 'text', 'source_scope' => 'delivery', 'name' => 'Delivery policy',
+            'status' => 'ready', 'progress' => 100,
+        ]);
+        $source->chunks()->create([
+            'agent_id' => $agent->id, 'kind' => 'policy', 'title' => 'Delivery policy',
+            'content' => 'თბილისი: 6 ლარი / 2 სამუშაო დღე რეგიონი: 9 ლარი / 3-5 სამუშაო დღე უფასო მიწოდება - 70 ლარიდან',
+            'content_hash' => hash('sha256', 'mixed-products-delivery-total'),
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'mixed-products-delivery', 'status' => 'ai', 'channel' => 'facebook',
+        ]);
+        $question = 'არისტოტელი ყველაფერი და კაკაბის მოგზაურობა ქუთაისში მოწოდებით რამდენი იქნება ფასი?';
+        $conversation->messages()->create(['role' => 'customer', 'content' => $question]);
+        config(['services.openai.key' => 'test-key']);
+
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'mixed-products-context', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'is_existing_order_request' => false,
+                    'existing_order_request_evidence' => null,
+                    'is_delivery_request' => true,
+                    'delivery_request_type' => 'general_policy',
+                    'delivery_city' => 'ქუთაისი',
+                    'is_human_request' => false,
+                    'human_request_evidence' => null,
+                    'requested_discount_percent' => null,
+                    'discount_request_evidence' => null,
+                    'is_business_knowledge_request' => false,
+                    'knowledge_query' => null,
+                    'knowledge_scope' => null,
+                    'is_catalog_follow_up' => true,
+                    'catalog_scope_action' => 'replace',
+                    'recommendation_scope' => 'none',
+                    'recommendation_query' => null,
+                    'recommendation_category' => null,
+                    'recommendation_occasion' => null,
+                    'resolved_query' => 'არისტოტელი ყველაფერი',
+                    'resolved_queries' => ['არისტოტელი ყველაფერი', 'კაკაბის მოგზაურობა'],
+                    'referenced_product_id' => null,
+                    'resolved_category' => null,
+                    'product_language' => null,
+                    'catalog_match_scope' => 'exact_identity',
+                    'exclude_product_ids' => [],
+                    'expects_complete_set' => false,
+                ], JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []])
+            ->push(['id' => 'delivery-only-draft', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'ქუთაისში მიწოდება 9 ლარია.',
+                    'is_existing_order_request' => false,
+                    'existing_order_request_evidence' => null,
+                    'intent' => 'delivery',
+                    'confidence' => .99,
+                    'handoff' => false,
+                    'escalation_reason' => null,
+                    'clarification_next_tool' => null,
+                    'clarification_missing_input' => null,
+                    'product_ids' => [],
+                    'sources' => [],
+                    'factual_claims' => [[
+                        'type' => 'delivery', 'product_id' => null, 'amount' => 9,
+                        'quantity' => null, 'reference' => null,
+                    ]],
+                ], JSON_UNESCAPED_UNICODE)]],
+            ]], 'usage' => []]);
+
+        $reply = app(OpenAiSalesOrchestrator::class)->respond($agent, $conversation, $question);
+
+        $this->assertSame('offer', $reply['intent']);
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame([$first->id, $second->id], $reply['products']->pluck('id')->all());
+        $this->assertStringContainsString('29.00 GEL', $reply['text']);
+        $this->assertStringContainsString('მიწოდების საფასური (ქუთაისი) — 9.00 GEL', $reply['text']);
+        $this->assertStringContainsString('38.00 GEL', $reply['text']);
+        $this->assertContains('calculate_delivery', $reply['tools_used']);
+        $this->assertContains('calculate_order_total', $reply['tools_used']);
+    }
+
     public function test_delivery_tool_selected_after_semantic_routing_cannot_be_blocked_by_prior_product_context(): void
     {
         $this->seed();

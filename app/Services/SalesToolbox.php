@@ -1382,7 +1382,7 @@ class SalesToolbox
             ?? data_get($chunk->metadata, 'source_url')
             ?? data_get($chunk->metadata, 'canonical_url');
 
-        return [
+        return array_merge([
             'ok' => true,
             'city' => $city,
             'indicative' => false,
@@ -1393,7 +1393,47 @@ class SalesToolbox
                 'url' => is_string($url) ? $url : null,
                 'checked_at' => $chunk->updated_at?->toIso8601String(),
             ]),
-        ];
+        ], $this->structuredPublishedDeliveryFee($agent, $excerpt, $city));
+    }
+
+    private function structuredPublishedDeliveryFee(Agent $agent, string $policy, string $destination): array
+    {
+        $currency = $this->expectedCurrency($agent);
+        $currencyPattern = $currency === 'GEL'
+            ? '(?:GEL|₾|ლარი(?:ს)?)'
+            : preg_quote($currency, '/');
+        $pattern = '/(?<label>[\p{L}][\p{L}\s\-–—]{0,50})\s*:\s*(?<amount>\d+(?:[.,]\d{1,2})?)\s*'.$currencyPattern.'/iu';
+        if (! preg_match_all($pattern, $policy, $matches, PREG_SET_ORDER)) {
+            return [];
+        }
+
+        $localCities = collect(data_get($agent->settings, 'delivery_policy.local_cities', []))
+            ->map(fn ($city): string => Str::lower(trim((string) $city)))
+            ->filter()
+            ->unique()
+            ->values();
+        $normalizedDestination = Str::lower(trim($destination));
+        $destinationIsLocal = $localCities->contains(
+            fn (string $city): bool => $city !== '' && Str::contains($normalizedDestination, $city),
+        );
+        $candidates = collect($matches)->map(function (array $match) use ($localCities): array {
+            $label = Str::lower(Str::squish((string) ($match['label'] ?? '')));
+
+            return [
+                'amount' => (float) str_replace(',', '.', (string) ($match['amount'] ?? '0')),
+                'mentions_local_city' => $localCities->contains(
+                    fn (string $city): bool => $city !== '' && Str::contains($label, $city),
+                ),
+            ];
+        })->filter(fn (array $candidate): bool => $candidate['amount'] >= 0);
+
+        $selected = $destinationIsLocal
+            ? $candidates->firstWhere('mentions_local_city', true)
+            : $candidates->firstWhere('mentions_local_city', false);
+
+        return is_array($selected)
+            ? ['fee' => $selected['amount'], 'currency' => $currency]
+            : [];
     }
 
     private function policyExcerptForLanguage(string $excerpt, string $language): string

@@ -290,6 +290,29 @@ class SalesToolboxHardeningTest extends TestCase
         $this->assertArrayNotHasKey('free_delivery_minimum', $result);
     }
 
+    public function test_manual_delivery_policy_returns_the_structured_regional_fee_for_a_named_destination(): void
+    {
+        [$agent, , $conversation] = $this->context();
+        $manual = $agent->knowledgeSources()->create([
+            'type' => 'text', 'source_scope' => 'delivery', 'name' => 'Delivery policy',
+            'status' => 'ready', 'progress' => 100,
+        ]);
+        $manual->chunks()->create([
+            'agent_id' => $agent->id, 'kind' => 'policy', 'title' => 'Delivery policy',
+            'content' => 'თბილისი: 6 ლარი / 2 სამუშაო დღე რეგიონი: 9 ლარი / 3-5 სამუშაო დღე უფასო მიწოდება - 70 ლარიდან',
+            'content_hash' => hash('sha256', 'manual-regional-delivery-fee'),
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('calculate_delivery', [
+            'city' => 'ქუთაისი', 'language' => 'ka',
+        ], $agent, $conversation);
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame('ქუთაისი', $result['city']);
+        $this->assertSame(9.0, $result['fee']);
+        $this->assertSame('GEL', $result['currency']);
+    }
+
     public function test_bilingual_delivery_policy_returns_a_natural_single_language_customer_message(): void
     {
         [$agent, , $conversation] = $this->context();
