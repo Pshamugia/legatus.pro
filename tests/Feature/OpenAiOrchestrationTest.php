@@ -2728,8 +2728,9 @@ class OpenAiOrchestrationTest extends TestCase
 
     public function test_deterministic_catalog_recovery_never_turns_recommendation_candidates_into_suggestions(): void
     {
+        $agent = new Agent;
         $fallback = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'verifiedCatalogFallbackReply');
-        $result = $fallback->invoke(app(OpenAiSalesOrchestrator::class), 'Anything about political repression?', collect([[
+        $result = $fallback->invoke(app(OpenAiSalesOrchestrator::class), $agent, 'Anything about political repression?', collect([[
             'name' => 'recommend_products',
             'arguments' => ['query' => 'political repression'],
             'result' => [
@@ -2749,8 +2750,9 @@ class OpenAiOrchestrationTest extends TestCase
 
     public function test_deterministic_catalog_recovery_preserves_stock_confirmed_recommendation_shortlist(): void
     {
+        $agent = new Agent;
         $fallback = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'verifiedCatalogFallbackReply');
-        $result = $fallback->invoke(app(OpenAiSalesOrchestrator::class), 'Please suggest an adventure title', collect([
+        $result = $fallback->invoke(app(OpenAiSalesOrchestrator::class), $agent, 'Please suggest an adventure title', collect([
             [
                 'name' => 'recommend_products',
                 'arguments' => ['query' => 'adventure', 'limit' => 2],
@@ -3275,10 +3277,78 @@ class OpenAiOrchestrationTest extends TestCase
 
         $this->assertSame('Verified Author', $groundedQuery->invoke($orchestrator, $agent, 'other books by Verified Author', $used));
         $this->assertNull($groundedQuery->invoke($orchestrator, $agent, 'Unrelated Creator', $used));
-        $corrected = $availabilityReply->invoke($orchestrator, $soldOut->name, $used, $draft);
+        $corrected = $availabilityReply->invoke($orchestrator, $agent, $soldOut->name, $used, $draft);
         $this->assertSame([$soldOut->id], $corrected['product_ids']);
         $this->assertStringNotContainsString($alternative->name, $corrected['text']);
         $this->assertStringContainsString('unsolicited product', $guardrail->invoke($orchestrator, $agent, $conversation, $draft, $used));
+    }
+
+    public function test_sold_out_exact_product_uses_purchase_for_current_stock_and_order_for_future_request(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $product = $agent->products()->create([
+            'name' => 'ზურა ჯიშკარიანი — თანაფა',
+            'sku' => 'TANAFA-SOLD-OUT',
+            'search_text' => 'ზურა ჯიშკარიანი თანაფა',
+            'price' => 20,
+            'stock' => 0,
+            'is_active' => true,
+            'metadata' => ['product_url' => 'https://bukinistebi.ge/order_us'],
+        ]);
+        $used = collect([
+            ['name' => 'resolve_catalog_context', 'arguments' => [], 'result' => [
+                'ok' => true,
+                'is_catalog_follow_up' => true,
+                'catalog_match_scope' => 'exact_identity',
+                'recommendation_scope' => 'none',
+            ]],
+            ['name' => 'search_products', 'arguments' => ['query' => 'ზურა ჯიშკარიანი თანაფა'], 'result' => [
+                'ok' => true,
+                'products' => [],
+                'unavailable_products' => [[
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'available' => false,
+                    'stock_precision' => 'exact',
+                    'stock' => 0,
+                ]],
+            ]],
+            ['name' => 'check_stock', 'arguments' => ['product_id' => $product->id], 'result' => [
+                'ok' => true,
+                'product_id' => $product->id,
+                'name' => $product->name,
+                'available' => false,
+                'stock_precision' => 'exact',
+                'stock' => 0,
+            ]],
+        ]);
+        $draft = [
+            'text' => $product->name.' გაყიდულია და შეკვეთას ვერ შეძლებთ. თუ გსურთ, მისი შეკვეთა შეგიძლიათ აქ: https://bukinistebi.ge/order_us',
+            'intent' => 'stock',
+            'confidence' => 1,
+            'handoff' => false,
+            'escalation_reason' => null,
+            'product_ids' => [$product->id],
+            'sources' => [],
+            'factual_claims' => [[
+                'type' => 'product',
+                'product_id' => $product->id,
+                'amount' => null,
+                'quantity' => null,
+                'reference' => null,
+            ]],
+        ];
+
+        $reply = (new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'verifiedAvailabilityReply'))
+            ->invoke(app(OpenAiSalesOrchestrator::class), $agent, 'თანაფა გაქვთ?', $used, $draft);
+
+        $this->assertSame([$product->id], $reply['product_ids']);
+        $this->assertSame(
+            '„ზურა ჯიშკარიანი — თანაფა“ ბაზაში მოვიძიე, თუმცა მარაგი ამოწურულია. თუ გსურთ, შეგიძლიათ სამომავლოდ აქ შეგვიკვეთოთ: https://bukinistebi.ge/order_us',
+            $reply['text'],
+        );
+        $this->assertStringNotContainsString('შეკვეთას ვერ შეძლებთ', $reply['text']);
     }
 
     public function test_direct_category_lookup_rejects_an_unrequested_product_outside_its_search_results(): void
