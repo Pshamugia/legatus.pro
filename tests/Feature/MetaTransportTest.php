@@ -225,7 +225,8 @@ class MetaTransportTest extends TestCase
 
         (new SendMetaMessage($delivery->id))->handle(app(MetaGraphClient::class));
 
-        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertNull($conversation->fresh()->assigned_to);
         $this->assertSame('ignored', $delivery->fresh()->status);
         $this->assertDatabaseHas('messages', [
             'conversation_id' => $conversation->id,
@@ -2438,14 +2439,19 @@ class MetaTransportTest extends TestCase
         $this->metaWebhook($body, $signature)->assertOk();
         $this->metaWebhook($body, $signature)->assertOk();
 
-        $this->assertDatabaseCount('messages', 1);
+        $this->assertDatabaseCount('messages', 2);
         $this->assertDatabaseHas('messages', [
             'conversation_id' => $conversation->id,
             'role' => 'human',
             'content' => 'I replied from Meta Business Suite.',
         ]);
-        $this->assertSame('human', $conversation->fresh()->status);
-        $this->assertSame('Meta inbox', $conversation->fresh()->assigned_to);
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $conversation->id,
+            'role' => 'system',
+            'content' => 'Conversation returned to Legatus.',
+        ]);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertNull($conversation->fresh()->assigned_to);
         $this->assertDatabaseHas('channel_messages', [
             'provider_message_id' => 'native-echo-mid',
             'direction' => 'outbound',
@@ -2483,7 +2489,8 @@ class MetaTransportTest extends TestCase
 
         $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
 
-        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertNull($conversation->fresh()->assigned_to);
         $this->assertSame('ignored', $pending->fresh()->status);
         $this->assertStringContainsString('human operator controls', $pending->fresh()->failure_reason);
         $this->assertTrue((bool) data_get($pending->fresh()->payload, 'content_removed'));
@@ -2947,7 +2954,8 @@ class MetaTransportTest extends TestCase
             ->expectsOutput('Meta inbox reconciliation complete: 1 new message(s).')
             ->assertSuccessful();
 
-        $this->assertSame('human', $conversation->fresh()->status);
+        $this->assertSame('ai', $conversation->fresh()->status);
+        $this->assertNull($conversation->fresh()->assigned_to);
         $this->assertSame('ignored', $pending->fresh()->status);
         $this->assertDatabaseHas('messages', [
             'conversation_id' => $conversation->id,

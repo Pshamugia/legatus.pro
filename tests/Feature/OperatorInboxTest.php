@@ -24,9 +24,10 @@ class OperatorInboxTest extends TestCase
         return $c;
     }
 
-    public function test_operator_can_take_over_reply_and_return_to_ai(): void
+    public function test_operator_reply_automatically_returns_the_conversation_to_ai(): void
     {
         $c = $this->conversation();
+        $c->update(['channel' => 'web']);
         $this->get('/app/inbox?conversation='.$c->id)->assertOk()->assertSee('Discount approval');
         $this->post("/app/inbox/{$c->id}/take-over")->assertRedirect();
         $this->assertDatabaseHas('conversations', ['id' => $c->id, 'assigned_to' => 'Demo Owner']);
@@ -35,8 +36,72 @@ class OperatorInboxTest extends TestCase
         $humanMessage = $c->messages()->where('role', 'human')->latest()->firstOrFail();
         $this->assertSame('Human operator', $humanMessage->metadata['operator_label']);
         $this->assertArrayNotHasKey('operator', $humanMessage->metadata);
-        $this->post("/app/inbox/{$c->id}/release")->assertRedirect();
         $this->assertDatabaseHas('conversations', ['id' => $c->id, 'status' => 'ai', 'assigned_to' => null]);
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $c->id,
+            'role' => 'system',
+            'content' => 'Conversation returned to Legatus.',
+        ]);
+    }
+
+    public function test_operator_reply_keeps_ai_paused_when_the_external_channel_is_not_connected(): void
+    {
+        $c = $this->conversation();
+
+        $this->post("/app/inbox/{$c->id}/reply", ['message' => 'I can prepare a custom offer.'])
+            ->assertRedirect()
+            ->assertSessionHas('error');
+
+        $this->assertDatabaseHas('conversations', [
+            'id' => $c->id,
+            'status' => 'human',
+            'assigned_to' => 'Demo Owner',
+        ]);
+        $this->assertDatabaseMissing('messages', [
+            'conversation_id' => $c->id,
+            'role' => 'system',
+            'content' => 'Conversation returned to Legatus.',
+        ]);
+    }
+
+    public function test_next_customer_request_is_processed_after_an_operator_reply(): void
+    {
+        $c = $this->conversation();
+        $c->update(['channel' => 'web']);
+
+        $this->post("/app/inbox/{$c->id}/reply", ['message' => 'I have answered the current question.'])
+            ->assertRedirect()
+            ->assertSessionHas('success');
+
+        $salesAgent = \Mockery::mock(SalesAgentService::class);
+        $salesAgent->shouldReceive('reply')
+            ->once()
+            ->withArgs(fn ($agent, $text, $conversation): bool => $agent->is($c->agent)
+                && $text === 'Please check these two products.'
+                && $conversation->is($c))
+            ->andReturn([
+                'text' => 'I checked the new request.',
+                'intent' => 'catalog_search',
+                'confidence' => 1,
+                'handoff' => false,
+                'products' => [],
+                'sources' => [],
+                'tools_used' => ['search_products'],
+            ]);
+        $reply = (new ConversationEngine($salesAgent))->handle(
+            $c->agent,
+            'Please check these two products.',
+            'web',
+            $c->visitor_id,
+        );
+
+        $this->assertSame('I checked the new request.', $reply['text']);
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $c->id,
+            'role' => 'assistant',
+            'content' => 'I checked the new request.',
+        ]);
+        $this->assertSame('ai', $c->fresh()->status);
     }
 
     public function test_resuming_ai_waits_for_the_customers_next_message(): void

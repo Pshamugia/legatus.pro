@@ -67,7 +67,14 @@ class InboxController extends Controller
             }
         }
 
-        return back()->with('success', 'Reply queued for delivery.');
+        // A human reply resolves the current takeover. Keeping the conversation
+        // paused after that reply makes every later customer turn disappear
+        // into the human queue until somebody remembers to release it. Resume
+        // AI now; the human message remains authoritative conversation history,
+        // and SocialTurnGate still suppresses replies to a closing thank-you.
+        $this->returnToAi($conversation);
+
+        return back()->with('success', 'Reply queued for delivery. Legatus will handle the next customer message.');
     }
 
     public function release(Conversation $conversation, TenantContext $tenant)

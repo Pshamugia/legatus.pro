@@ -124,6 +124,21 @@ class MetaNativeReplyRecorder
                     'payload' => ['role' => 'assistant', 'content_removed' => true],
                     'processed_at' => now(),
                 ]));
+            // The native reply must win over any already-pending AI draft, but
+            // it must not disable AI for every future customer turn. Once the
+            // observed operator reply is recorded and pending drafts are
+            // cancelled, return the thread to AI for the next inbound message.
+            $conversation->update([
+                'status' => 'ai',
+                'assigned_to' => null,
+                'priority' => 'normal',
+                'resolved_at' => null,
+                'last_message_at' => now(),
+            ]);
+            $conversation->messages()->create([
+                'role' => 'system',
+                'content' => 'Conversation returned to Legatus.',
+            ]);
             $delivery->update([
                 'conversation_id' => $conversation->id,
                 'message_id' => $message->id,
