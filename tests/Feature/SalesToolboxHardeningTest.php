@@ -92,7 +92,7 @@ class SalesToolboxHardeningTest extends TestCase
         [$agent, $fixture, $conversation] = $this->context(stock: 4);
         $fixture->delete();
         $settings = $agent->settings;
-        data_set($settings, 'catalog_search.allow_numeric_identifiers', false);
+        data_set($settings, 'catalog_search.allow_sku_lookup', false);
         $agent->update(['settings' => $settings]);
 
         $technicalMatch = $agent->products()->create([
@@ -155,6 +155,27 @@ class SalesToolboxHardeningTest extends TestCase
         ], $agent, $conversation);
 
         $this->assertSame([$product->id], collect($result['products'])->pluck('id')->all());
+    }
+
+    public function test_tenant_policy_also_blocks_alphanumeric_sku_lookup(): void
+    {
+        [$agent, $product, $conversation] = $this->context(stock: 4);
+        $settings = $agent->settings;
+        data_set($settings, 'catalog_search.allow_sku_lookup', false);
+        $agent->update(['settings' => $settings]);
+        $product->update([
+            'name' => 'Unrelated Product',
+            'sku' => 'BOOK-1966-X',
+            'search_text' => 'Unrelated Product BOOK-1966-X',
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'BOOK-1966-X', 'category' => null, 'language' => null,
+            'match_scope' => 'exact_identity', 'max_price' => null, 'exclude_product_ids' => [],
+        ], $agent->fresh(), $conversation);
+
+        $this->assertSame([], $result['products']);
+        $this->assertSame([], $result['unavailable_products']);
     }
 
     public function test_distinct_language_catalog_membership_fills_missing_product_language_without_treating_translations_as_editions(): void

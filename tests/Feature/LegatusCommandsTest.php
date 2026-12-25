@@ -75,11 +75,11 @@ class LegatusCommandsTest extends TestCase
         ]);
 
         $this->artisan('legatus:catalog-search-policy', [
-            'agent' => 'bukinistebi.ge', '--disable-numeric-identifiers' => true,
+            'agent' => 'bukinistebi.ge', '--disable-sku-lookup' => true,
         ])->assertSuccessful();
 
-        $this->assertFalse(data_get($target->fresh()->settings, 'catalog_search.allow_numeric_identifiers'));
-        $this->assertNull(data_get($other->fresh()->settings, 'catalog_search.allow_numeric_identifiers'));
+        $this->assertFalse(data_get($target->fresh()->settings, 'catalog_search.allow_sku_lookup'));
+        $this->assertNull(data_get($other->fresh()->settings, 'catalog_search.allow_sku_lookup'));
 
         $this->artisan('legatus:catalog-search-policy', ['agent' => 'bukinistebi.ge'])
             ->assertFailed();

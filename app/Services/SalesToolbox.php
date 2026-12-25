@@ -73,7 +73,8 @@ class SalesToolbox
     private function search(Agent $agent, Conversation $conversation, array $a): array
     {
         $rawQuery = Str::squish((string) $a['query']);
-        if ($this->numericIdentifierSearchDisabled($agent)
+        $allowSkuLookup = ! $this->skuLookupDisabled($agent);
+        if (! $allowSkuLookup
             && $this->isBareNumericCatalogQuery($rawQuery)) {
             return $this->searchVerifiedNumericCatalogValue($agent, $conversation, $a, $rawQuery);
         }
@@ -104,7 +105,7 @@ class SalesToolbox
         );
         $categoryIndexPending = $taxonomyProductIds === [];
         $presentationLimit = (bool) ($a['_return_all_matches'] ?? false) ? 50 : 6;
-        $localSearch = function () use ($agent, $conversation, $a, &$termGroups, $identityMatch, $entityFamilyMatch, $presentationLimit, &$taxonomyProductIds, $requiredNameTermGroups, $languageProductIds) {
+        $localSearch = function () use ($agent, $conversation, $a, &$termGroups, $identityMatch, $entityFamilyMatch, $presentationLimit, &$taxonomyProductIds, $requiredNameTermGroups, $languageProductIds, $allowSkuLookup) {
             if ($termGroups === [] && $languageProductIds === null) {
                 return collect();
             }
@@ -126,15 +127,17 @@ class SalesToolbox
                 && $taxonomyProductIds !== null
                 && (filled($a['category'] ?? null) || count($termGroups) === 1);
             if (! $authoritativeCategoryBrowse) {
-                $q->where(function ($termQuery) use ($termGroups, $entityFamilyMatch): void {
+                $q->where(function ($termQuery) use ($termGroups, $entityFamilyMatch, $allowSkuLookup): void {
                     foreach ($termGroups as $variants) {
                         $patterns = collect($variants)
                             ->map(fn (string $variant): string => $this->literalContainsPattern($variant));
                         foreach ($patterns as $pattern) {
-                            $termQuery->orWhere(function ($candidate) use ($pattern, $entityFamilyMatch): void {
-                                $candidate->whereRaw("LOWER(products.name) LIKE ? ESCAPE '!'", [$pattern])
-                                    ->orWhereRaw("LOWER(products.sku) LIKE ? ESCAPE '!'", [$pattern])
-                                    ->orWhereRaw("LOWER(products.category) LIKE ? ESCAPE '!'", [$pattern])
+                            $termQuery->orWhere(function ($candidate) use ($pattern, $entityFamilyMatch, $allowSkuLookup): void {
+                                $candidate->whereRaw("LOWER(products.name) LIKE ? ESCAPE '!'", [$pattern]);
+                                if ($allowSkuLookup) {
+                                    $candidate->orWhereRaw("LOWER(products.sku) LIKE ? ESCAPE '!'", [$pattern]);
+                                }
+                                $candidate->orWhereRaw("LOWER(products.category) LIKE ? ESCAPE '!'", [$pattern])
                                     ->orWhereRaw("LOWER(products.description) LIKE ? ESCAPE '!'", [$pattern])
                                     ->orWhereRaw("LOWER(products.search_text) LIKE ? ESCAPE '!'", [$pattern]);
                                 if ($entityFamilyMatch) {
@@ -171,6 +174,7 @@ class SalesToolbox
                 min(50, $presentationLimit + ((bool) ($a['_return_all_matches'] ?? false) ? 0 : 1)),
                 $requiredNameTermGroups,
                 $entityFamilyMatch && $taxonomyProductIds === null,
+                $allowSkuLookup,
             );
         };
         $matches = $localSearch();
@@ -181,7 +185,7 @@ class SalesToolbox
             // a strong identity actually present in this tenant's catalogue,
             // then retry exact matching. This is catalog-derived rather than a
             // language- or industry-specific stop-word exception.
-            $identityTermGroups = $this->strongCatalogIdentityProjection($agent, $termGroups);
+            $identityTermGroups = $this->strongCatalogIdentityProjection($agent, $termGroups, $allowSkuLookup);
             if ($identityTermGroups !== [] && count($identityTermGroups) < count($termGroups)) {
                 $termGroups = $identityTermGroups;
                 $matches = $localSearch();
@@ -248,7 +252,7 @@ class SalesToolbox
                 // identity needed to discard conversational/format words.
                 // Retry projection in this same customer turn instead of
                 // making the customer ask a second time.
-                $identityTermGroups = $this->strongCatalogIdentityProjection($agent, $termGroups);
+                $identityTermGroups = $this->strongCatalogIdentityProjection($agent, $termGroups, $allowSkuLookup);
                 if ($identityTermGroups !== [] && count($identityTermGroups) < count($termGroups)) {
                     $termGroups = $identityTermGroups;
                     $matches = $localSearch();
@@ -348,6 +352,9 @@ class SalesToolbox
             [],
             false,
             6,
+            [],
+            false,
+            false,
         );
         $products = $matches->where('available', true)->values();
         $unavailableProducts = $matches->where('available', false)->values();
@@ -557,9 +564,10 @@ class SalesToolbox
         int $limit = 6,
         array $requiredNameTermGroups = [],
         bool $entityFamilyMatch = false,
+        bool $allowSkuLookup = true,
     ) {
         $presented = $candidates
-            ->map(function ($product) use ($conversation, $termGroups, $requiredNameTermGroups, $entityFamilyMatch, $identityMatch): array {
+            ->map(function ($product) use ($conversation, $termGroups, $requiredNameTermGroups, $entityFamilyMatch, $identityMatch, $allowSkuLookup): array {
                 $available = $this->availableStock($product, $conversation);
                 $precision = $this->stockPrecision($product);
 
@@ -583,13 +591,13 @@ class SalesToolbox
                     'stock_precision' => $precision,
                     'updated_at' => $product->updated_at,
                     '_available_stock' => $available,
-                    '_search_score' => $this->productSearchScore($product, $termGroups),
-                    '_matched_groups' => $this->productMatchedGroupCount($product, $termGroups),
+                    '_search_score' => $this->productSearchScore($product, $termGroups, $allowSkuLookup),
+                    '_matched_groups' => $this->productMatchedGroupCount($product, $termGroups, $allowSkuLookup),
                     '_matched_name_groups' => $this->textMatchedGroupCount((string) $product->name, $requiredNameTermGroups),
-                    '_matched_entity_groups' => $entityFamilyMatch ? $this->entityIdentityMatchCount($product, $termGroups) : 0,
+                    '_matched_entity_groups' => $entityFamilyMatch ? $this->entityIdentityMatchCount($product, $termGroups, $allowSkuLookup) : 0,
                     '_matched_named_entity_groups' => $entityFamilyMatch ? $this->namedEntityIdentityMatchCount($product, $termGroups) : 0,
                     '_matched_identity_groups' => $identityMatch
-                        ? $this->productIdentityMatchCount($product, $termGroups) : 0,
+                        ? $this->productIdentityMatchCount($product, $termGroups, $allowSkuLookup) : 0,
                 ];
 
                 if ($precision === 'exact') {
@@ -830,7 +838,8 @@ class SalesToolbox
     private function recommend(Agent $agent, Conversation $c, array $a): array
     {
         $verifiedNumericCatalogValue = null;
-        if ($this->numericIdentifierSearchDisabled($agent)
+        $allowSkuLookup = ! $this->skuLookupDisabled($agent);
+        if (! $allowSkuLookup
             && $this->isBareNumericCatalogQuery((string) ($a['query'] ?? ''))) {
             // Keep the numeric value as an explicit verified title/year
             // constraint, but never send it to storefront search where it may
@@ -934,7 +943,7 @@ class SalesToolbox
         if ($a['budget']) {
             $query->where('price', '<=', (float) $a['budget']);
         }
-        $ranked = $query->get()->map(function ($p) use ($termGroups, $preferenceTermGroups, $verifiedNumericCatalogValue, $a, $c) {
+        $ranked = $query->get()->map(function ($p) use ($termGroups, $preferenceTermGroups, $verifiedNumericCatalogValue, $allowSkuLookup, $a, $c) {
             if ($verifiedNumericCatalogValue !== null
                 && ! $this->productMatchesVerifiedNumericCatalogValue($p, $verifiedNumericCatalogValue)) {
                 return null;
@@ -944,7 +953,7 @@ class SalesToolbox
                 return null;
             }
             $matched = collect($termGroups)
-                ->filter(fn (array $variants): bool => $this->productMatchesTermGroup($p, $variants))
+                ->filter(fn (array $variants): bool => $this->productMatchesTermGroup($p, $variants, $allowSkuLookup))
                 ->map(fn (array $variants): string => (string) ($variants[0] ?? ''))
                 ->filter()
                 ->values();
@@ -954,8 +963,8 @@ class SalesToolbox
             // topical relevance. Some storefronts return popular or merely
             // recent products for weak/no matches, so every recommendation
             // must still match the customer's actual words in verified data.
-            $relevance = $this->productSearchScore($p, $termGroups);
-            $preferenceScore = $this->productSearchScore($p, $preferenceTermGroups);
+            $relevance = $this->productSearchScore($p, $termGroups, $allowSkuLookup);
+            $preferenceScore = $this->productSearchScore($p, $preferenceTermGroups, $allowSkuLookup);
             // Merchandising may order already-relevant candidates, but it can
             // never make an unrelated or unavailable product eligible.
             $merchandisingBoost = $merchandising?->isActive()
@@ -1718,9 +1727,9 @@ class SalesToolbox
         return preg_match('/^\d+$/', trim($query)) === 1;
     }
 
-    private function numericIdentifierSearchDisabled(Agent $agent): bool
+    private function skuLookupDisabled(Agent $agent): bool
     {
-        return data_get($agent->settings, 'catalog_search.allow_numeric_identifiers', true) === false;
+        return data_get($agent->settings, 'catalog_search.allow_sku_lookup', true) === false;
     }
 
     private function productMatchesVerifiedNumericCatalogValue($product, string $value): bool
@@ -2002,6 +2011,7 @@ class SalesToolbox
             6,
             $requiredNameTermGroups,
             $entityFamilyMatch,
+            ! $this->skuLookupDisabled($agent),
         );
     }
 
@@ -2195,14 +2205,14 @@ class SalesToolbox
         return $queryGroupCount <= 1 ? 1 : max(2, (int) ceil($queryGroupCount * .6));
     }
 
-    private function productSearchScore($product, array $termGroups): int
+    private function productSearchScore($product, array $termGroups, bool $allowSkuLookup = true): int
     {
         if ($termGroups === []) {
             return 0;
         }
 
         $fields = [
-            'sku' => Str::lower((string) $product->sku),
+            'sku' => $allowSkuLookup ? Str::lower((string) $product->sku) : '',
             'name' => Str::lower((string) $product->name),
             'author' => Str::lower((string) data_get($product->metadata, 'author', '')),
             'series' => Str::lower((string) data_get($product->metadata, 'series', '')),
@@ -2214,7 +2224,7 @@ class SalesToolbox
             'themes' => Str::lower(implode(' ', array_filter((array) data_get($product->metadata, 'themes', []), 'is_scalar'))),
             'mood' => Str::lower(implode(' ', array_filter((array) data_get($product->metadata, 'mood', []), 'is_scalar'))),
             'description' => Str::lower((string) $product->description),
-            'search_text' => Str::lower((string) $product->search_text),
+            'search_text' => Str::lower($this->searchTextForCatalogMatching($product, $allowSkuLookup)),
         ];
         $tokens = collect($fields)->map(fn (string $field): array => preg_split('/[^\p{L}\p{N}%_+\-.]+/u', $field, -1, PREG_SPLIT_NO_EMPTY) ?: []);
         $weights = ['sku' => 220, 'name' => 180, 'author' => 200, 'series' => 200, 'brand' => 200, 'creator' => 200, 'manufacturer' => 200, 'category' => 120, 'genres' => 120, 'themes' => 120, 'mood' => 110, 'description' => 70, 'search_text' => 40];
@@ -2255,7 +2265,7 @@ class SalesToolbox
      * @param  list<list<string>>  $termGroups
      * @return list<list<string>>
      */
-    private function strongCatalogIdentityProjection(Agent $agent, array $termGroups): array
+    private function strongCatalogIdentityProjection(Agent $agent, array $termGroups, bool $allowSkuLookup = true): array
     {
         $bestIndexes = [];
         $bestStrength = 0;
@@ -2267,7 +2277,7 @@ class SalesToolbox
         foreach ($products as $product) {
             $metadata = (array) $product->metadata;
             $identities = array_filter([
-                ['kind' => 'sku', 'value' => (string) $product->sku],
+                ['kind' => 'sku', 'value' => $allowSkuLookup ? (string) $product->sku : ''],
                 ['kind' => 'name', 'value' => (string) $product->name],
                 ['kind' => 'entity', 'value' => (string) data_get($metadata, 'author', '')],
                 ['kind' => 'entity', 'value' => (string) data_get($metadata, 'brand', '')],
@@ -2326,10 +2336,10 @@ class SalesToolbox
             ->all();
     }
 
-    private function productMatchedGroupCount($product, array $termGroups): int
+    private function productMatchedGroupCount($product, array $termGroups, bool $allowSkuLookup = true): int
     {
         $haystack = Str::lower(implode(' ', [
-            $product->sku,
+            $allowSkuLookup ? $product->sku : '',
             $product->name,
             data_get($product->metadata, 'author', ''),
             data_get($product->metadata, 'series', ''),
@@ -2339,15 +2349,15 @@ class SalesToolbox
             $product->category,
             implode(' ', array_filter((array) data_get($product->metadata, 'genres', []), 'is_scalar')),
             $product->description,
-            $product->search_text,
+            $this->searchTextForCatalogMatching($product, $allowSkuLookup),
         ]));
 
         return $this->textMatchedGroupCount($haystack, $termGroups);
     }
 
-    private function entityIdentityMatchCount($product, array $termGroups): int
+    private function entityIdentityMatchCount($product, array $termGroups, bool $allowSkuLookup = true): int
     {
-        return collect($this->productIdentityFields($product))
+        return collect($this->productIdentityFields($product, $allowSkuLookup))
             ->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
             ->map(fn ($value): int => $this->textMatchedGroupCount((string) $value, $termGroups))
             ->max() ?? 0;
@@ -2368,20 +2378,20 @@ class SalesToolbox
             ->max() ?? 0;
     }
 
-    private function productIdentityMatchCount($product, array $termGroups): int
+    private function productIdentityMatchCount($product, array $termGroups, bool $allowSkuLookup = true): int
     {
         return $this->textMatchedGroupCount(implode(' ', array_filter(
-            $this->productIdentityFields($product),
+            $this->productIdentityFields($product, $allowSkuLookup),
             fn ($value): bool => is_scalar($value) && trim((string) $value) !== '',
         )), $termGroups);
     }
 
-    private function productIdentityFields($product): array
+    private function productIdentityFields($product, bool $allowSkuLookup = true): array
     {
         $metadata = (array) $product->metadata;
 
         return [
-            $product->name, $product->sku, $product->category,
+            $product->name, $allowSkuLookup ? $product->sku : null, $product->category,
             data_get($metadata, 'author'), data_get($metadata, 'brand'),
             data_get($metadata, 'creator'), data_get($metadata, 'manufacturer'),
             data_get($metadata, 'series'),
@@ -2441,10 +2451,10 @@ class SalesToolbox
         return array_values(array_unique($matched));
     }
 
-    private function productMatchesTermGroup($product, array $variants): bool
+    private function productMatchesTermGroup($product, array $variants, bool $allowSkuLookup = true): bool
     {
         $haystack = Str::lower(implode(' ', [
-            $product->sku,
+            $allowSkuLookup ? $product->sku : '',
             $product->name,
             data_get($product->metadata, 'author', ''),
             $product->category,
@@ -2452,12 +2462,24 @@ class SalesToolbox
             implode(' ', array_filter((array) data_get($product->metadata, 'themes', []), 'is_scalar')),
             implode(' ', array_filter((array) data_get($product->metadata, 'mood', []), 'is_scalar')),
             $product->description,
-            $product->search_text,
+            $this->searchTextForCatalogMatching($product, $allowSkuLookup),
         ]));
 
         return collect($variants)->contains(
             fn (string $variant): bool => $this->textMatchesVariant($haystack, $variant)
         );
+    }
+
+    private function searchTextForCatalogMatching($product, bool $allowSkuLookup): string
+    {
+        $searchText = (string) $product->search_text;
+        $sku = trim((string) $product->sku);
+        if ($allowSkuLookup || $sku === '') {
+            return $searchText;
+        }
+
+        return preg_replace('/(?<![\pL\pN])'.preg_quote($sku, '/').'(?![\pL\pN])/iu', ' ', $searchText)
+            ?? $searchText;
     }
 
     private function textMatchesVariant(string $haystack, string $variant): bool
