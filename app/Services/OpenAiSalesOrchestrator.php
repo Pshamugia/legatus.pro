@@ -108,6 +108,7 @@ class OpenAiSalesOrchestrator
             }
         }
         $catalogContext = $this->mergeActiveCatalogScope($conversation, $catalogContext);
+        $catalogContext = $this->enforceExactCatalogRequestBoundary($agent, $message, $catalogContext);
         $salesBoundary = $this->containsExplicitPercentage($message)
             ? $this->resolveHighImpactSalesBoundary(
                 $conversation,
@@ -367,6 +368,7 @@ class OpenAiSalesOrchestrator
                         $modelUsage,
                     );
                     $alternateContext = $this->mergeActiveCatalogScope($conversation, $alternateContext);
+                    $alternateContext = $this->enforceExactCatalogRequestBoundary($agent, $message, $alternateContext);
                     $alternateQuery = trim((string) ($alternateContext['resolved_query'] ?? ''));
                     $alternateQueries = collect($alternateContext['resolved_queries'] ?? [])
                         ->filter(fn ($query): bool => is_string($query) && trim($query) !== '')
@@ -3041,6 +3043,49 @@ class OpenAiSalesOrchestrator
         if (blank($resolved['product_language'] ?? null)) {
             $resolved['product_language'] = $scope['product_language'] ?? null;
         }
+
+        return $resolved;
+    }
+
+    private function enforceExactCatalogRequestBoundary(Agent $agent, string $message, ?array $resolved): ?array
+    {
+        if (! is_array($resolved)
+            || ($resolved['catalog_match_scope'] ?? null) !== 'exact_identity') {
+            return $resolved;
+        }
+
+        $recommendationScope = (string) ($resolved['recommendation_scope'] ?? 'none');
+        if (($resolved['is_catalog_follow_up'] ?? false) !== true || $recommendationScope === 'none') {
+            return $resolved;
+        }
+
+        $resolvedQuery = trim((string) ($resolved['resolved_query'] ?? ''));
+        $recommendationQuery = trim((string) ($resolved['recommendation_query'] ?? ''));
+        $groundedCatalogName = $this->groundedCatalogNameInCurrentTurn($agent, $message);
+        $exactTarget = $groundedCatalogName
+            ?? ($resolvedQuery !== '' ? $resolvedQuery : ($recommendationScope === 'constrained' ? $recommendationQuery : ''));
+
+        if ($exactTarget === '') {
+            return $resolved;
+        }
+
+        // One exact named item is an inventory lookup even when the customer
+        // phrases the request as "offer/show me this item". Recommendation
+        // retrieval is allowed only when the semantic scope is a family of
+        // items (for example similar, other or alternative products). Keeping
+        // these states mutually exclusive prevents an unavailable exact title
+        // from being silently replaced by unrelated in-stock products.
+        $resolved['is_catalog_follow_up'] = true;
+        $resolved['catalog_scope_action'] = 'replace';
+        $resolved['recommendation_scope'] = 'none';
+        $resolved['recommendation_query'] = null;
+        $resolved['recommendation_category'] = null;
+        $resolved['recommendation_occasion'] = null;
+        $resolved['resolved_query'] = $exactTarget;
+        $resolved['resolved_queries'] = [$exactTarget];
+        $resolved['resolved_category'] = null;
+        $resolved['exclude_product_ids'] = [];
+        $resolved['expects_complete_set'] = false;
 
         return $resolved;
     }

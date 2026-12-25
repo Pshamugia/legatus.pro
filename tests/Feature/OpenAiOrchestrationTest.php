@@ -4586,6 +4586,90 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertNotContains('recommend_products', collect($run->tools_used)->pluck('name')->all());
     }
 
+    public function test_an_offer_wording_for_one_exact_title_cannot_be_broadened_into_unrelated_recommendations(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $firstUnrelated = $agent->products()->create([
+            'name' => 'უთავო მხედარი', 'sku' => 'UNRELATED-RIDER',
+            'description' => 'სხვა ავტორის სათავგადასავლო ნაწარმოები.',
+            'search_text' => 'უთავო მხედარი',
+            'price' => 14, 'stock' => 2, 'is_active' => true,
+        ]);
+        $secondUnrelated = $agent->products()->create([
+            'name' => 'ოკეანეში დაკარგულები', 'sku' => 'UNRELATED-OCEAN',
+            'description' => 'სხვა ავტორის სხვა ნაწარმოები.',
+            'search_text' => 'ოკეანეში დაკარგულები',
+            'price' => 13, 'stock' => 2, 'is_active' => true,
+        ]);
+        $agent->update(['settings' => array_replace($agent->settings ?? [], [
+            'catalog_search_url' => 'https://shop.example/search?q={query}',
+        ])]);
+        config(['services.openai.key' => 'test-key', 'legatus.semantic_orchestration_enabled' => true]);
+        $ordinaryResponses = 0;
+        $requestedTitle = 'აინ რენდის ატლანტმა მხრები გაშალა';
+
+        Http::fake(function ($request) use (&$ordinaryResponses, $requestedTitle, $firstUnrelated, $secondUnrelated) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (str_ends_with($request->url(), '/responses')) {
+                if (($request->data()['text']['format']['name'] ?? null) === 'catalog_follow_up') {
+                    return Http::response($this->catalogContextResponse([
+                        // This is the contradictory classification that caused
+                        // an exact named title to enter broad product discovery.
+                        'is_catalog_follow_up' => true,
+                        'catalog_scope_action' => 'replace',
+                        'recommendation_scope' => 'constrained',
+                        'recommendation_query' => $requestedTitle,
+                        'resolved_query' => null,
+                        'resolved_queries' => [],
+                        'catalog_match_scope' => 'exact_identity',
+                    ], 'misclassified-exact-offer'));
+                }
+
+                $ordinaryResponses++;
+                if ($ordinaryResponses === 1) {
+                    return Http::response(['id' => 'unrelated-recommendation-call', 'output' => [[
+                        'type' => 'function_call', 'name' => 'recommend_products', 'call_id' => 'unrelated-call',
+                        'arguments' => json_encode([
+                            'query' => '', 'budget' => null, 'quantity' => null, 'category' => null,
+                            'mood' => null, 'occasion' => null, 'limit' => 5, 'exclude_product_ids' => [],
+                        ]),
+                    ]], 'usage' => []]);
+                }
+
+                return Http::response(['id' => 'unrelated-final-answer', 'output' => [[
+                    'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                        'text' => "ზუსტი წიგნი ვერ მოვძებნე, მაგრამ გვაქვს {$firstUnrelated->name} და {$secondUnrelated->name}.",
+                        'intent' => 'recommendation', 'confidence' => 1, 'handoff' => false,
+                        'escalation_reason' => null,
+                        'product_ids' => [$firstUnrelated->id, $secondUnrelated->id],
+                        'sources' => [], 'factual_claims' => [],
+                    ])]],
+                ]], 'usage' => []]);
+            }
+
+            return Http::response('<html><body>No matching products</body></html>');
+        });
+
+        $response = $this->postJson("/demo/{$agent->slug}/message", [
+            'message' => "შემომთავაზეთ {$requestedTitle}, ხომ არ გაქვთ?",
+        ])->assertOk()->assertJsonPath('products', []);
+
+        $this->assertStringNotContainsString($firstUnrelated->name, $response->json('text'));
+        $this->assertStringNotContainsString($secondUnrelated->name, $response->json('text'));
+        $run = AgentRun::where('agent_id', $agent->id)->latest('id')->firstOrFail();
+        $toolNames = collect($run->tools_used)->pluck('name')->all();
+        $this->assertNotContains('recommend_products', $toolNames);
+        $resolution = collect($run->tools_used)->firstWhere('name', 'resolve_catalog_context');
+        $this->assertSame('none', data_get($resolution, 'result.recommendation_scope'));
+        $searchCall = collect($run->tools_used)->firstWhere('name', 'search_products');
+        $this->assertSame($requestedTitle, data_get($searchCall, 'arguments.query'));
+        $this->assertTrue(data_get($searchCall, 'arguments._identity_match'));
+    }
+
     public function test_a_quoted_exact_title_is_not_broadened_to_another_product_after_an_empty_lookup(): void
     {
         $this->seed();
