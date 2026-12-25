@@ -391,7 +391,7 @@ class MetaGraphClient
 
         $response = $this->authorizedRequest($connection->access_token)
             ->get($this->url($connection->external_account_id.'/conversations'), [
-                'fields' => 'id,updated_time,messages.limit(10){id,message,from,to,created_time,attachments}',
+                'fields' => 'id,updated_time,messages.limit(10){id,message,from,to,created_time,attachments,is_unsupported}',
                 'limit' => 25,
             ])
             ->throw()

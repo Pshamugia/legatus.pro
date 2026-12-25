@@ -149,6 +149,34 @@ class OpenAiSalesOrchestrator
             }
         }
         $explicitNameIdentity = $this->explicitQuotedCatalogIdentity($message);
+        if ($explicitNameIdentity === null
+            && is_array($catalogContext)
+            && ($catalogContext['is_catalog_follow_up'] ?? false) === true
+            && ($catalogContext['catalog_scope_action'] ?? null) === 'replace'
+            && ($catalogContext['catalog_match_scope'] ?? null) === 'exact_identity'
+            && ! is_numeric($catalogContext['referenced_product_id'] ?? null)
+            && ! $this->catalogQueryIsGroundedInCurrentTurn(
+                (string) ($catalogContext['resolved_query'] ?? ''),
+                $message,
+            )) {
+            // A year, quantity, URL suffix or other bare number can be a real
+            // catalogue identifier while still not being the product the
+            // customer named. Recover only a complete product name that is
+            // already verified in this tenant and is actually present in the
+            // current customer turn. Otherwise the normal guardrail rejects
+            // the ungrounded exact result instead of exposing a wrong item.
+            $explicitNameIdentity = $this->groundedCatalogNameInCurrentTurn($agent, $message);
+            if ($explicitNameIdentity !== null) {
+                $catalogContext['resolved_query'] = $explicitNameIdentity;
+                $catalogContext['resolved_queries'] = [$explicitNameIdentity];
+            } else {
+                // Keep the complete customer wording as the safe exact-search
+                // boundary. It may still project onto a verified tenant name,
+                // but a bare URL number can no longer select another product.
+                $catalogContext['resolved_query'] = Str::squish($message);
+                $catalogContext['resolved_queries'] = [Str::squish($message)];
+            }
+        }
         if (is_array($catalogContext)
             && ($catalogContext['is_catalog_follow_up'] ?? false) === true
             && $explicitNameIdentity !== null) {
@@ -3073,6 +3101,51 @@ class OpenAiSalesOrchestrator
         $identity = preg_replace('/\s+/u', ' ', trim((string) ($matches[1] ?? ''))) ?? '';
 
         return $identity !== '' ? $identity : null;
+    }
+
+    private function groundedCatalogNameInCurrentTurn(Agent $agent, string $message): ?string
+    {
+        $messageTokens = $this->catalogTokens($message);
+        if ($messageTokens->isEmpty()) {
+            return null;
+        }
+
+        return $agent->customerProducts()
+            ->where('is_active', true)
+            ->limit(5000)
+            ->get(['name'])
+            ->map(function ($product) use ($messageTokens): ?array {
+                $name = trim((string) $product->name);
+                $nameTokens = $this->catalogTokens($name);
+                if ($name === '' || $nameTokens->isEmpty()) {
+                    return null;
+                }
+
+                $matched = $nameTokens->filter(function (string $nameToken) use ($messageTokens): bool {
+                    return $messageTokens->contains(function (string $messageToken) use ($nameToken): bool {
+                        return $nameToken === $messageToken
+                            || (mb_strlen($nameToken) >= 5
+                                && mb_strlen($messageToken) >= 5
+                                && mb_substr($nameToken, 0, 4) === mb_substr($messageToken, 0, 4));
+                    });
+                })->count();
+
+                // Every meaningful token of the verified product name must be
+                // carried by the customer's wording. This permits inflection
+                // but never turns one shared word into a different product.
+                if ($matched !== $nameTokens->count()) {
+                    return null;
+                }
+
+                return ['name' => $name, 'tokens' => $matched, 'length' => mb_strlen($name)];
+            })
+            ->filter()
+            ->sortByDesc(fn (array $candidate): string => sprintf(
+                '%05d:%05d',
+                $candidate['tokens'],
+                $candidate['length'],
+            ))
+            ->value('name');
     }
 
     private function activeCatalogProductIds(Conversation $conversation): Collection

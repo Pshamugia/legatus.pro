@@ -16,6 +16,7 @@ use App\Services\CustomerImageCatalogMatcher;
 use App\Services\MetaGraphClient;
 use App\Services\PublicCommentGate;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -1830,6 +1831,39 @@ class MetaTransportTest extends TestCase
         $this->assertStringNotContainsString('INTERNAL_MACHINE_TOKEN', $conversation->messages()->pluck('content')->implode(' '));
     }
 
+    public function test_unsupported_meta_system_event_is_audited_without_entering_ai_conversation(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-system-event');
+        $payload = [
+            'object' => 'page',
+            'entry' => [[
+                'id' => 'page-system-event',
+                'messaging' => [[
+                    'sender' => ['id' => 'calling-customer'],
+                    'recipient' => ['id' => 'page-system-event'],
+                    'timestamp' => 1784512800000,
+                    'message' => [
+                        'mid' => 'missed-call-mid',
+                        'message' => 'Missed audio call',
+                        'is_unsupported' => true,
+                    ],
+                ]],
+            ]],
+        ];
+        $body = json_encode($payload, JSON_UNESCAPED_SLASHES);
+
+        $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
+
+        $record = $connection->channelMessages()->sole();
+        $this->assertSame('system', $record->message_type);
+        $this->assertSame('ignored', $record->status);
+        $this->assertTrue((bool) data_get($record->payload, 'ignore_without_conversation'));
+        $this->assertNull($record->conversation_id);
+        $this->assertSame(0, $connection->conversations()->count());
+        Queue::assertNotPushed(ProcessMetaInboundMessage::class);
+    }
+
     public function test_passive_story_mention_is_preserved_without_an_automated_reply(): void
     {
         Queue::fake();
@@ -2062,7 +2096,7 @@ class MetaTransportTest extends TestCase
             'model' => 'test-vision',
             'usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'requests' => 1],
         ]);
-        $queuedJob = \Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+        $queuedJob = \Mockery::mock(Job::class);
         $queuedJob->shouldReceive('release')->once()->with(15);
         $firstAttempt = new ProcessMetaInboundMessage($imageRecord->id);
         $firstAttempt->setJob($queuedJob);
@@ -2845,6 +2879,41 @@ class MetaTransportTest extends TestCase
             ->expectsOutput('Meta inbox reconciliation complete: 0 new message(s).')
             ->assertSuccessful();
         $this->assertDatabaseCount('channel_messages', 1);
+    }
+
+    public function test_reconciliation_ignores_unsupported_call_events_without_ai_reply(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-reconcile-call');
+        Http::fake(['https://graph.facebook.test/*' => Http::response([
+            'data' => [[
+                'id' => 'thread-call',
+                'updated_time' => now()->toIso8601String(),
+                'messages' => ['data' => [[
+                    'id' => 'mid-reconciled-call',
+                    'message' => 'Missed audio call',
+                    'is_unsupported' => true,
+                    'from' => ['id' => 'customer-call', 'name' => 'Customer'],
+                    'to' => ['data' => [['id' => 'page-reconcile-call']]],
+                    'created_time' => now()->subMinute()->toIso8601String(),
+                ]]],
+            ]],
+        ])]);
+
+        $this->artisan('legatus:reconcile-meta-inbox --lookback=5')
+            ->expectsOutput('Meta inbox reconciliation complete: 1 new message(s).')
+            ->assertSuccessful();
+
+        $record = $connection->channelMessages()->sole();
+        $this->assertSame('system', $record->message_type);
+        $this->assertSame('ignored', $record->status);
+        $this->assertNull($record->conversation_id);
+        $this->assertSame(0, $connection->conversations()->count());
+        Queue::assertNotPushed(ProcessMetaInboundMessage::class);
+        Http::assertSent(fn ($request): bool => str_contains(
+            (string) data_get($request->data(), 'fields'),
+            'is_unsupported',
+        ));
     }
 
     public function test_reconciliation_recovers_a_missed_operator_reply_and_cancels_pending_ai(): void

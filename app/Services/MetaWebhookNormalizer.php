@@ -160,6 +160,41 @@ class MetaWebhookNormalizer
             ];
         }
 
+        if (is_array($message) && ($message['is_unsupported'] ?? false) === true) {
+            $senderId = (string) data_get($event, 'sender.id', '');
+            $recipientId = (string) data_get($event, 'recipient.id', $accountId);
+            $providerMessageId = trim((string) ($message['mid'] ?? ''));
+            if ($senderId === '') {
+                return null;
+            }
+            if ($providerMessageId === '') {
+                $providerMessageId = 'generated:'.hash('sha256', json_encode([
+                    'provider' => $provider,
+                    'account' => $accountId,
+                    'sender' => $senderId,
+                    'recipient' => $recipientId,
+                    'timestamp' => $event['timestamp'] ?? null,
+                    'unsupported' => true,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            }
+
+            return [
+                'kind' => 'inbound',
+                'provider' => $provider,
+                'external_account_id' => $accountId,
+                'provider_message_id' => $providerMessageId,
+                'sender_id' => $senderId,
+                'recipient_id' => $recipientId,
+                'message_type' => 'system',
+                'text' => null,
+                'attachments' => [],
+                'requires_human' => false,
+                'suppress_reply' => true,
+                'ignore_without_conversation' => true,
+                'timestamp' => $this->timestamp($event['timestamp'] ?? null),
+            ];
+        }
+
         $text = null;
         $type = 'text';
         $attachments = [];
@@ -180,8 +215,7 @@ class MetaWebhookNormalizer
                 ->take(5)
                 ->values()
                 ->all();
-            $hasImage = collect($attachments)->contains(fn ($attachment): bool =>
-                $attachment['type'] === 'image' && filled($attachment['url'])
+            $hasImage = collect($attachments)->contains(fn ($attachment): bool => $attachment['type'] === 'image' && filled($attachment['url'])
             );
             $suppressReply = ($text === null || $text === '')
                 && collect($attachments)->contains(

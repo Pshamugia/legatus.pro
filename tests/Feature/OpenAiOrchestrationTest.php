@@ -5157,6 +5157,121 @@ class OpenAiOrchestrationTest extends TestCase
         );
     }
 
+    public function test_bare_year_resolution_cannot_replace_the_product_name_in_customer_request(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $agent->update(['settings' => array_merge($agent->settings ?? [], [
+            'catalog_search_url' => '',
+            'catalog_suggest_url' => '',
+        ])]);
+        $requested = $agent->products()->create([
+            'name' => 'Miniature Tiger Knight',
+            'sku' => 'TIGER-1966',
+            'search_text' => 'Miniature Tiger Knight 1966',
+            'price' => 25,
+            'stock' => 2,
+            'is_active' => true,
+        ]);
+        $wrong = $agent->products()->create([
+            'name' => 'Pornography',
+            'sku' => '1966',
+            'search_text' => 'Pornography',
+            'price' => 13,
+            'stock' => 1,
+            'is_active' => true,
+            'metadata' => ['product_url' => 'https://shop.example/books/pornography/1966'],
+        ]);
+        $georgianRequested = $agent->products()->create([
+            'name' => 'მინიატურული ვეფხისტყაოსანი',
+            'sku' => 'GE-TIGER-1966',
+            'search_text' => 'მინიატურული ვეფხისტყაოსანი 1966',
+            'price' => 30,
+            'stock' => 1,
+            'is_active' => true,
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'year-is-not-product-identity',
+            'status' => 'ai',
+            'channel' => 'widget',
+        ]);
+        config(['services.openai.key' => 'test-key']);
+
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'wrong-numeric-resolution', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'is_delivery_request' => false,
+                    'delivery_request_type' => 'none',
+                    'is_human_request' => false,
+                    'is_business_knowledge_request' => false,
+                    'knowledge_query' => null,
+                    'knowledge_scope' => null,
+                    'is_catalog_follow_up' => true,
+                    'catalog_scope_action' => 'replace',
+                    'recommendation_scope' => 'none',
+                    'recommendation_query' => null,
+                    'recommendation_category' => null,
+                    'recommendation_occasion' => null,
+                    'resolved_query' => '1966',
+                    'resolved_queries' => ['1966'],
+                    'referenced_product_id' => null,
+                    'resolved_category' => null,
+                    'product_language' => null,
+                    'catalog_match_scope' => 'exact_identity',
+                    'exclude_product_ids' => [],
+                    'expects_complete_set' => false,
+                ])]],
+            ]], 'usage' => []])
+            ->push(['id' => 'correct-product-answer', 'output' => [[
+                'type' => 'message',
+                'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'Yes, Miniature Tiger Knight is available for 25 GEL.',
+                    'intent' => 'price',
+                    'confidence' => .99,
+                    'handoff' => false,
+                    'escalation_reason' => null,
+                    'clarification_next_tool' => null,
+                    'clarification_missing_input' => null,
+                    'product_ids' => [$requested->id],
+                    'sources' => [],
+                    'factual_claims' => [
+                        ['type' => 'product', 'product_id' => $requested->id, 'amount' => null, 'quantity' => null, 'reference' => null],
+                        ['type' => 'price', 'product_id' => $requested->id, 'amount' => 25, 'quantity' => null, 'reference' => null],
+                        ['type' => 'stock', 'product_id' => $requested->id, 'amount' => null, 'quantity' => 2, 'reference' => null],
+                    ],
+                ])]],
+            ]], 'usage' => []]);
+
+        $reply = app(SalesAgentService::class)->reply(
+            $agent,
+            'Hello, do you have the 1966 Miniature Tiger Knight? What is the price?',
+            $conversation,
+        );
+
+        $groundedName = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'groundedCatalogNameInCurrentTurn');
+        $this->assertSame(
+            $requested->name,
+            $groundedName->invoke(
+                app(OpenAiSalesOrchestrator::class),
+                $agent,
+                'Hello, do you have the 1966 Miniature Tiger Knight? What is the price?',
+            ),
+        );
+        $this->assertSame(
+            $georgianRequested->name,
+            $groundedName->invoke(
+                app(OpenAiSalesOrchestrator::class),
+                $agent,
+                'გამარჯობა! 1966 მინიატურული ვეფხისტყაოსანი თუ გაქვთ? ფასიც?',
+            ),
+        );
+        $this->assertSame([$requested->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertNotContains($wrong->id, collect($reply['products'])->pluck('id')->all());
+    }
+
     public function test_singular_purchase_reference_uses_the_product_named_in_the_prior_reply_not_incidental_cards(): void
     {
         $this->seed();

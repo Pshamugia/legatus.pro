@@ -79,6 +79,7 @@ class MetaInboxReconciler
                 $messageId = trim((string) ($message['id'] ?? ''));
                 $senderId = trim((string) data_get($message, 'from.id', ''));
                 $text = trim((string) ($message['message'] ?? ''));
+                $isUnsupported = ($message['is_unsupported'] ?? false) === true;
                 $attachments = collect((array) data_get($message, 'attachments.data', []))
                     ->map(function ($attachment): array {
                         $mimeType = strtolower(trim((string) data_get($attachment, 'mime_type', '')));
@@ -97,8 +98,40 @@ class MetaInboxReconciler
                     ->values()
                     ->all();
                 $hasAttachment = $attachments !== [];
-                if (! $createdAt || $createdAt->lte($cursor) || $messageId === '' || $senderId === ''
-                    || ($text === '' && ! $hasAttachment)) {
+                if (! $createdAt || $createdAt->lte($cursor) || $messageId === '' || $senderId === '') {
+                    continue;
+                }
+                if ($text === '' && ! $hasAttachment && ! $isUnsupported) {
+                    continue;
+                }
+                if ($isUnsupported) {
+                    $record = ChannelMessage::query()->firstOrCreate(
+                        [
+                            'channel_connection_id' => $connection->id,
+                            'direction' => 'inbound',
+                            'provider_message_id' => $messageId,
+                        ],
+                        [
+                            'provider_sender_id' => $senderId,
+                            'provider_recipient_id' => $connection->external_account_id,
+                            'message_type' => 'system',
+                            'status' => 'ignored',
+                            'payload' => [
+                                'text' => null,
+                                'attachments' => [],
+                                'suppress_reply' => true,
+                                'ignore_without_conversation' => true,
+                                'provider_timestamp' => $createdAt->toIso8601String(),
+                                'reconciled_from_graph' => true,
+                            ],
+                            'received_at' => $createdAt,
+                            'processed_at' => now(),
+                        ],
+                    );
+                    if ($record->wasRecentlyCreated) {
+                        $imported++;
+                    }
+
                     continue;
                 }
                 if ($senderId === $connection->external_account_id) {

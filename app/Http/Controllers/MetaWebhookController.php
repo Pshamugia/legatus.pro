@@ -126,15 +126,17 @@ class MetaWebhookController extends Controller
                     'provider_sender_id' => $event['sender_id'],
                     'provider_recipient_id' => $event['recipient_id'],
                     'message_type' => $event['message_type'],
-                    'status' => 'received',
+                    'status' => (bool) ($event['ignore_without_conversation'] ?? false) ? 'ignored' : 'received',
                     'payload' => [
                         'text' => $event['text'],
                         'attachments' => $event['attachments'],
                         'requires_human' => (bool) ($event['requires_human'] ?? false),
                         'suppress_reply' => (bool) ($event['suppress_reply'] ?? false),
+                        'ignore_without_conversation' => (bool) ($event['ignore_without_conversation'] ?? false),
                         'provider_timestamp' => $event['timestamp'],
                     ],
                     'received_at' => $this->date($event['timestamp']) ?? now(),
+                    'processed_at' => (bool) ($event['ignore_without_conversation'] ?? false) ? now() : null,
                 ],
             );
         } catch (UniqueConstraintViolationException) {
