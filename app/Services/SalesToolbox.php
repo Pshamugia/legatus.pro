@@ -72,7 +72,13 @@ class SalesToolbox
 
     private function search(Agent $agent, Conversation $conversation, array $a): array
     {
-        $termGroups = $this->searchTermGroups((string) $a['query']);
+        $rawQuery = Str::squish((string) $a['query']);
+        if ($this->numericIdentifierSearchDisabled($agent)
+            && $this->isBareNumericCatalogQuery($rawQuery)) {
+            return $this->searchVerifiedNumericCatalogValue($agent, $conversation, $a, $rawQuery);
+        }
+
+        $termGroups = $this->searchTermGroups($rawQuery);
         $identityMatch = (bool) ($a['_identity_match'] ?? (($a['match_scope'] ?? null) === 'exact_identity'));
         $entityFamilyMatch = (bool) ($a['_entity_family_match'] ?? (($a['match_scope'] ?? null) === 'entity_family'));
         $languageProductIds = $this->languageProductIds($agent, $a['language'] ?? null);
@@ -312,6 +318,56 @@ class SalesToolbox
             'suggestion_requires_confirmation' => $didYouMean !== null,
             'category_index_pending' => $categoryIndexPending && $products->isEmpty() && $unavailableProducts->isEmpty(),
             'verified_language' => $languageProductIds !== null && $languageProductIds !== [] ? $a['language'] : null,
+        ];
+    }
+
+    private function searchVerifiedNumericCatalogValue(Agent $agent, Conversation $conversation, array $arguments, string $value): array
+    {
+        // A bare number in customer-facing search must never become a database
+        // ID, URL suffix, external ID or SKU lookup. It may still be a real
+        // title/year (for example "1984" or a verified publication year).
+        $query = $agent->customerProducts()
+            ->where('is_active', true);
+        $languageProductIds = $this->languageProductIds($agent, $arguments['language'] ?? null);
+        if ($languageProductIds !== null) {
+            $query->whereIn('products.id', $languageProductIds);
+        }
+        $excludedProductIds = collect($arguments['exclude_product_ids'] ?? [])
+            ->map(fn ($id): int => (int) $id)->filter()->unique()->values()->all();
+        if ($excludedProductIds !== []) {
+            $query->whereNotIn('products.id', $excludedProductIds);
+        }
+        $this->applyProductSearchFilters($query, $arguments);
+        $candidates = $query->limit(5000)->get([
+            'id', 'name', 'sku', 'category', 'description', 'search_text', 'metadata',
+            'price', 'stock', 'updated_at',
+        ])->filter(fn ($product): bool => $this->productMatchesVerifiedNumericCatalogValue($product, $value));
+        $matches = $this->presentSearchProducts(
+            $candidates,
+            $conversation,
+            [],
+            false,
+            6,
+        );
+        $products = $matches->where('available', true)->values();
+        $unavailableProducts = $matches->where('available', false)->values();
+
+        return [
+            'ok' => true,
+            'data_boundary' => $this->catalogDataBoundary(),
+            'source' => $this->catalogSource($agent),
+            'result_scope' => 'complete',
+            'returned_count' => $products->count() + $unavailableProducts->count(),
+            'has_more' => false,
+            'products' => $products->all(),
+            'unavailable_products' => $unavailableProducts->all(),
+            'related_products' => [],
+            'did_you_mean' => null,
+            'suggestion_requires_confirmation' => false,
+            'category_index_pending' => false,
+            'verified_language' => $languageProductIds !== null && $languageProductIds !== []
+                ? ($arguments['language'] ?? null)
+                : null,
         ];
     }
 
@@ -773,6 +829,16 @@ class SalesToolbox
 
     private function recommend(Agent $agent, Conversation $c, array $a): array
     {
+        $verifiedNumericCatalogValue = null;
+        if ($this->numericIdentifierSearchDisabled($agent)
+            && $this->isBareNumericCatalogQuery((string) ($a['query'] ?? ''))) {
+            // Keep the numeric value as an explicit verified title/year
+            // constraint, but never send it to storefront search where it may
+            // be interpreted as an ID, SKU or URL suffix.
+            $verifiedNumericCatalogValue = trim((string) $a['query']);
+            $a['query'] = '';
+        }
+
         // Query/category/mood describe the requested product fit. Occasion
         // describes why it may be a good choice and is a ranking preference,
         // not an exact catalogue term every candidate must literally contain.
@@ -868,7 +934,11 @@ class SalesToolbox
         if ($a['budget']) {
             $query->where('price', '<=', (float) $a['budget']);
         }
-        $ranked = $query->get()->map(function ($p) use ($termGroups, $preferenceTermGroups, $a, $c) {
+        $ranked = $query->get()->map(function ($p) use ($termGroups, $preferenceTermGroups, $verifiedNumericCatalogValue, $a, $c) {
+            if ($verifiedNumericCatalogValue !== null
+                && ! $this->productMatchesVerifiedNumericCatalogValue($p, $verifiedNumericCatalogValue)) {
+                return null;
+            }
             $merchandising = $p->merchandisingRule;
             if ($merchandising?->isActive() && $merchandising->recommendation_status === 'exclude') {
                 return null;
@@ -1641,6 +1711,47 @@ class SalesToolbox
             ->map(fn (string $token): array => $this->searchTokenVariants($token))
             ->values()
             ->all();
+    }
+
+    private function isBareNumericCatalogQuery(string $query): bool
+    {
+        return preg_match('/^\d+$/', trim($query)) === 1;
+    }
+
+    private function numericIdentifierSearchDisabled(Agent $agent): bool
+    {
+        return data_get($agent->settings, 'catalog_search.allow_numeric_identifiers', true) === false;
+    }
+
+    private function productMatchesVerifiedNumericCatalogValue($product, string $value): bool
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return false;
+        }
+
+        $pattern = '/(?<!\d)'.preg_quote($value, '/').'(?!\d)/u';
+        if (preg_match($pattern, (string) $product->name) === 1) {
+            return true;
+        }
+
+        // Only explicit bibliographic/catalog year fields are trusted here.
+        // IDs, SKU, external IDs, URLs, search text and arbitrary description
+        // prose are intentionally excluded.
+        foreach ([
+            'publication_year', 'published_year', 'release_year', 'year',
+            'publication_date', 'published_date', 'release_date',
+            'bibliographic.publication_year', 'bibliographic.published_year',
+            'attributes.publication_year', 'attributes.published_year',
+        ] as $path) {
+            $candidate = data_get($product->metadata, $path);
+            if ((is_string($candidate) || is_int($candidate))
+                && preg_match($pattern, (string) $candidate) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return list<string> */

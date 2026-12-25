@@ -26,6 +26,22 @@ class PublicProductAvailabilityVerifier
         try {
             $response = $this->ingestion->fetchPublicUrl($url, ['Accept' => 'text/html'], 6, 1);
             $body = $response->body();
+            $origin = (parse_url($url, PHP_URL_SCHEME) ?: 'https').'://'.parse_url($url, PHP_URL_HOST);
+            $storefrontRecords = $this->ingestion->storefrontProductsFromHtml($body, $origin);
+            $structuredRecords = $this->ingestion->structuredProductsFromHtml($body);
+            $pageRecords = collect($storefrontRecords)
+                ->merge($structuredRecords)
+                ->filter(fn ($record): bool => is_array($record))
+                ->values()
+                ->all();
+            $identityRecord = $this->matchingIdentityRecord($pageRecords, $product);
+            if ($pageRecords !== [] && $identityRecord === null) {
+                // The requested URL resolved to a page that identifies a
+                // different product. Never borrow that page's stock, title or
+                // link for the catalog record we intended to verify.
+                return $this->results[$product->id] = null;
+            }
+
             $description = $this->ingestion->productDescriptionFromHtml($body);
             if ($description !== '') {
                 $metadata = $product->metadata ?? [];
@@ -36,25 +52,16 @@ class PublicProductAvailabilityVerifier
                 }
                 $product->update(['description' => $description, 'metadata' => $metadata]);
             }
-            $origin = (parse_url($url, PHP_URL_SCHEME) ?: 'https').'://'.parse_url($url, PHP_URL_HOST);
             $exactStock = $this->explicitPageStock($body);
             $available = $exactStock === null ? null : $exactStock > 0;
 
             if ($available === null) {
-                $storefront = $this->matchingRecord(
-                    $this->ingestion->storefrontProductsFromHtml($body, $origin),
-                    $product,
-                    $url,
-                );
+                $storefront = $identityRecord ?? $this->matchingRecord($storefrontRecords, $product, $url);
                 $available = $storefront ? $this->availability($storefront) : null;
             }
 
             if ($available === null) {
-                $structured = $this->matchingRecord(
-                    $this->ingestion->structuredProductsFromHtml($body),
-                    $product,
-                    $url,
-                );
+                $structured = $identityRecord ?? $this->matchingRecord($structuredRecords, $product, $url);
                 $available = $structured ? $this->availability($structured) : null;
             }
             if ($available === null) {
@@ -139,6 +146,20 @@ class PublicProductAvailabilityVerifier
             return ($recordUrl !== '' && $recordUrl === $normalizedUrl)
                 || ($sku !== '' && $recordSku === $sku)
                 || ($name !== '' && $recordName === $name);
+        });
+    }
+
+    private function matchingIdentityRecord(array $records, Product $product): ?array
+    {
+        $sku = trim((string) $product->sku);
+        $name = Str::lower(Str::squish($product->name));
+
+        return collect($records)->filter(fn ($record): bool => is_array($record))->first(function (array $record) use ($sku, $name): bool {
+            $recordSku = trim((string) ($record['sku'] ?? ''));
+            $recordName = Str::lower(Str::squish((string) ($record['name'] ?? $record['title'] ?? '')));
+
+            return ($sku !== '' && $recordSku !== '' && $recordSku === $sku)
+                || ($name !== '' && $recordName !== '' && $recordName === $name);
         });
     }
 

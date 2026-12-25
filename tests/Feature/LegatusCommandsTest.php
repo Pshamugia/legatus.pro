@@ -27,6 +27,7 @@ class LegatusCommandsTest extends TestCase
             'legatus:verify-openai',
             'legatus:purge-expired-data',
             'legatus:expire-reservations',
+            'legatus:catalog-search-policy',
         ] as $command) {
             $this->assertArrayHasKey($command, $commands);
         }
@@ -60,6 +61,28 @@ class LegatusCommandsTest extends TestCase
         $this->assertDatabaseHas('organization_user', ['role' => 'owner']);
         $this->assertDatabaseHas('agents', ['slug' => 'legatus-demo', 'name' => 'Legatus']);
         $this->assertDatabaseCount('products', 12);
+    }
+
+    public function test_catalog_search_policy_is_tenant_scoped_and_requires_an_explicit_mode(): void
+    {
+        $target = Agent::create([
+            'name' => 'Target', 'slug' => 'target-store', 'business_name' => 'bukinistebi.ge',
+            'settings' => [],
+        ]);
+        $other = Agent::create([
+            'name' => 'Other', 'slug' => 'other-store', 'business_name' => 'Other Store',
+            'settings' => [],
+        ]);
+
+        $this->artisan('legatus:catalog-search-policy', [
+            'agent' => 'bukinistebi.ge', '--disable-numeric-identifiers' => true,
+        ])->assertSuccessful();
+
+        $this->assertFalse(data_get($target->fresh()->settings, 'catalog_search.allow_numeric_identifiers'));
+        $this->assertNull(data_get($other->fresh()->settings, 'catalog_search.allow_numeric_identifiers'));
+
+        $this->artisan('legatus:catalog-search-policy', ['agent' => 'bukinistebi.ge'])
+            ->assertFailed();
     }
 
     public function test_eval_resolves_a_slug_without_comparing_it_to_the_numeric_agent_id(): void

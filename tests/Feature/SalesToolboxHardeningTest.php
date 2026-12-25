@@ -87,6 +87,76 @@ class SalesToolboxHardeningTest extends TestCase
         $this->assertSame([], $unknown['products']);
     }
 
+    public function test_tenant_policy_blocks_numeric_identifier_lookup_but_keeps_titles_and_publication_years(): void
+    {
+        [$agent, $fixture, $conversation] = $this->context(stock: 4);
+        $fixture->delete();
+        $settings = $agent->settings;
+        data_set($settings, 'catalog_search.allow_numeric_identifiers', false);
+        $agent->update(['settings' => $settings]);
+
+        $technicalMatch = $agent->products()->create([
+            'id' => 1966,
+            'name' => 'Pornography',
+            'sku' => '1966',
+            'search_text' => 'Pornography 1966',
+            'price' => 13,
+            'stock' => 3,
+            'is_active' => true,
+            'metadata' => [
+                'external_product_id' => '1966',
+                'product_url' => 'https://shop.example/books/pornography/1966',
+            ],
+        ]);
+        $titleMatch = $agent->products()->create([
+            'name' => 'World Cup 1966',
+            'sku' => 'BOOK-1',
+            'price' => 20,
+            'stock' => 2,
+            'is_active' => true,
+        ]);
+        $yearMatch = $agent->products()->create([
+            'name' => 'Collected Essays',
+            'sku' => 'BOOK-2',
+            'price' => 18,
+            'stock' => 2,
+            'is_active' => true,
+            'metadata' => ['publication_year' => 1966],
+        ]);
+
+        $search = app(SalesToolbox::class)->execute('search_products', [
+            'query' => '1966', 'category' => null, 'language' => null,
+            'match_scope' => 'exact_identity', 'max_price' => null, 'exclude_product_ids' => [],
+        ], $agent->fresh(), $conversation);
+        $recommend = app(SalesToolbox::class)->execute('recommend_products', [
+            'query' => '1966', 'budget' => null, 'quantity' => null, 'category' => null,
+            'mood' => null, 'occasion' => null, 'limit' => 5, 'exclude_product_ids' => [],
+        ], $agent->fresh(), $conversation);
+
+        $this->assertEqualsCanonicalizing(
+            [$titleMatch->id, $yearMatch->id],
+            collect($search['products'])->pluck('id')->all(),
+        );
+        $this->assertNotContains($technicalMatch->id, collect($search['products'])->pluck('id')->all());
+        $this->assertEqualsCanonicalizing(
+            [$titleMatch->id, $yearMatch->id],
+            collect($recommend['recommendations'])->pluck('id')->all(),
+        );
+    }
+
+    public function test_other_tenants_keep_numeric_sku_search_by_default(): void
+    {
+        [$agent, $product, $conversation] = $this->context(stock: 4);
+        $product->update(['name' => 'Technical Part', 'sku' => '1966', 'search_text' => 'Technical Part']);
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => '1966', 'category' => null, 'language' => null,
+            'match_scope' => 'exact_identity', 'max_price' => null, 'exclude_product_ids' => [],
+        ], $agent, $conversation);
+
+        $this->assertSame([$product->id], collect($result['products'])->pluck('id')->all());
+    }
+
     public function test_distinct_language_catalog_membership_fills_missing_product_language_without_treating_translations_as_editions(): void
     {
         [$agent, $english, $conversation] = $this->context(stock: 4);
@@ -1038,6 +1108,37 @@ class SalesToolboxHardeningTest extends TestCase
         $this->assertSame('exact', $result['stock_precision']);
         $this->assertSame(74, $result['available_stock']);
         $this->assertSame(74, $product->fresh()->stock);
+    }
+
+    public function test_public_product_page_identity_mismatch_fails_closed_before_borrowing_stock_or_description(): void
+    {
+        [$agent, $product, $conversation] = $this->context(stock: 3);
+        $source = $agent->knowledgeSources()->create([
+            'type' => 'url', 'source_scope' => 'catalog', 'name' => 'Public catalog',
+            'url' => 'https://example.com/catalog', 'status' => 'ready', 'progress' => 100,
+        ]);
+        $url = 'https://example.com/books/pornography/1966';
+        $product->update([
+            'name' => 'Pornography',
+            'description' => 'Original verified description',
+            'metadata' => ['source_id' => $source->id, 'product_url' => $url],
+        ]);
+        Http::fake([$url => Http::response(
+            '<html><body><meta name="description" content="Description of another product">'
+            .'<script>const maxQuantity = 99;</script>'
+            .'<script type="application/ld+json">'.json_encode([
+                '@context' => 'https://schema.org', '@type' => 'Product', 'name' => "Someone Else's Class",
+                'offers' => ['@type' => 'Offer', 'url' => $url, 'availability' => 'https://schema.org/InStock'],
+            ]).'</script></body></html>', 200, ['Content-Type' => 'text/html'],
+        )]);
+
+        $result = app(SalesToolbox::class)->execute('check_stock', [
+            'product_id' => $product->id, 'quantity' => 1,
+        ], $agent, $conversation);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame(3, $product->fresh()->stock);
+        $this->assertSame('Original verified description', $product->fresh()->description);
     }
 
     public function test_public_page_with_only_in_stock_cannot_disprove_a_multi_item_order(): void
