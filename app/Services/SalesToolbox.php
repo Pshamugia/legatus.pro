@@ -865,6 +865,10 @@ class SalesToolbox
 
     private function recommend(Agent $agent, Conversation $c, array $a): array
     {
+        $requiredCatalogTerms = collect($a['_required_catalog_terms'] ?? [])
+            ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
+            ->unique()
+            ->values();
         $verifiedNumericCatalogValue = null;
         $allowSkuLookup = ! $this->skuLookupDisabled($agent);
         if (! $allowSkuLookup
@@ -971,7 +975,11 @@ class SalesToolbox
         if ($a['budget']) {
             $query->where('price', '<=', (float) $a['budget']);
         }
-        $ranked = $query->get()->map(function ($p) use ($termGroups, $preferenceTermGroups, $verifiedNumericCatalogValue, $allowSkuLookup, $a, $c) {
+        $ranked = $query->get()
+            ->filter(fn ($product): bool => $requiredCatalogTerms->every(
+                fn (string $term): bool => $this->productMatchesRequiredCatalogTerm($product, $term),
+            ))
+            ->map(function ($p) use ($termGroups, $preferenceTermGroups, $verifiedNumericCatalogValue, $allowSkuLookup, $a, $c) {
             if ($verifiedNumericCatalogValue !== null
                 && ! $this->productMatchesVerifiedNumericCatalogValue($p, $verifiedNumericCatalogValue)) {
                 return null;

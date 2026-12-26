@@ -193,6 +193,11 @@ class OpenAiSalesOrchestrator
             $catalogContext['resolved_queries'] = [$resolvedIdentity];
             $catalogContext['catalog_match_scope'] = 'exact_identity';
         }
+        $requiredCatalogTerms = $this->requiredCatalogConstraintsForTurn(
+            $conversation,
+            $message,
+            $catalogContext,
+        );
         if ($humanRequestAuthorized && $agent->humanHandoffEnabled()) {
             $reason = 'Customer requested a human operator.';
             $this->forceHandoff(
@@ -290,7 +295,6 @@ class OpenAiSalesOrchestrator
         if (is_array($catalogContext)
             && ($catalogContext['is_catalog_follow_up'] ?? false) === true
             && ($catalogContext['recommendation_scope'] ?? 'none') === 'none') {
-            $requiredCatalogTerms = $this->explicitFourDigitCatalogConstraintsInCurrentTurn($message);
             $recentIds = $this->activeCatalogProductIds($conversation);
             $excludedIds = collect($catalogContext['exclude_product_ids'] ?? [])
                 ->map(fn ($id): int => (int) $id)->intersect($recentIds)->unique()->values();
@@ -1075,6 +1079,15 @@ class OpenAiSalesOrchestrator
                         }
                     }
                     $args['limit'] = min(5, $args['limit']);
+                }
+                if (in_array($toolName, ['search_products', 'recommend_products'], true)
+                    && $requiredCatalogTerms->isNotEmpty()) {
+                    // Catalog discriminators extracted by the server are
+                    // mandatory regardless of which orchestration path or
+                    // catalog tool the model selected. Otherwise a model that
+                    // bypasses/misclassifies the semantic pre-route can return
+                    // a different item that merely shares the author/brand.
+                    $args['_required_catalog_terms'] = $requiredCatalogTerms->all();
                 }
                 $result = $this->tools->execute($toolName, $args, $agent, $conversation);
                 $stockCalls = [];
@@ -3428,6 +3441,46 @@ class OpenAiSalesOrchestrator
             ->values();
     }
 
+    private function requiredCatalogConstraintsForTurn(
+        Conversation $conversation,
+        string $message,
+        ?array $resolved,
+    ): Collection {
+        $current = $this->explicitFourDigitCatalogConstraintsInCurrentTurn($message);
+        if ($current->isNotEmpty()) {
+            return $current;
+        }
+
+        $active = collect(data_get($conversation->context, 'active_catalog_scope.required_catalog_terms', []))
+            ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
+            ->unique()
+            ->values();
+        if ($active->isEmpty()
+            || ! is_array($resolved)
+            || ($resolved['is_catalog_follow_up'] ?? false) !== true) {
+            return collect();
+        }
+
+        $action = (string) ($resolved['catalog_scope_action'] ?? 'replace');
+        if (in_array($action, ['continue', 'refine'], true)) {
+            return $active;
+        }
+
+        $previousQuery = trim((string) data_get($conversation->context, 'active_catalog_scope.query', ''));
+        $resolvedQuery = trim((string) ($resolved['resolved_query'] ?? ''));
+        $sameEntityFamily = data_get($conversation->context, 'active_catalog_scope.catalog_match_scope') === 'entity_family'
+            && ($resolved['catalog_match_scope'] ?? null) === 'entity_family'
+            && $previousQuery !== ''
+            && $resolvedQuery !== ''
+            && $this->catalogQueryIsGroundedInCurrentTurn($previousQuery, $resolvedQuery);
+
+        // A short clarification can expand a person/brand/series name while a
+        // sampled resolver calls it "replace". Preserve the still-active
+        // discriminator only when both turns remain in the same entity family;
+        // a genuinely new exact product request starts cleanly.
+        return $sameEntityFamily ? $active : collect();
+    }
+
     private function activeCatalogProductIds(Conversation $conversation): Collection
     {
         return collect(array_merge(
@@ -3488,7 +3541,12 @@ class OpenAiSalesOrchestrator
             'max_price' => is_numeric($arguments['max_price'] ?? null) ? (float) $arguments['max_price'] : null,
             'mood' => filled($arguments['mood'] ?? null) ? (string) $arguments['mood'] : null,
             'occasion' => filled($arguments['occasion'] ?? null) ? (string) $arguments['occasion'] : null,
-            'catalog_match_scope' => $resolved['catalog_match_scope'] ?? null,
+            'required_catalog_terms' => collect($arguments['_required_catalog_terms'] ?? [])
+                ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
+                ->unique()
+                ->values()
+                ->all(),
+            'catalog_match_scope' => $arguments['match_scope'] ?? ($resolved['catalog_match_scope'] ?? null),
             'shown_product_ids' => collect($previousShown)->map(fn ($id): int => (int) $id)->filter()->unique()->values()->all(),
         ], fn ($value): bool => $value !== null && $value !== '');
         $conversation->update(['context' => $context]);

@@ -6014,7 +6014,7 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('recommend_products', $reply['tools_used']);
     }
 
-    public function test_catalog_backed_year_remains_mandatory_when_semantic_resolution_keeps_only_the_author(): void
+    public function test_catalog_year_remains_mandatory_across_model_tool_paths_and_author_clarification(): void
     {
         $this->seed();
         $agent = Agent::firstOrFail();
@@ -6030,7 +6030,7 @@ class OpenAiOrchestrationTest extends TestCase
             'price' => 20,
             'stock' => 5,
             'is_active' => true,
-            'metadata' => ['author' => 'Galaktion'],
+            'metadata' => ['author' => 'Galaktion Tabidze'],
         ]);
         foreach (range(1, 8) as $index) {
             $agent->products()->create([
@@ -6073,6 +6073,98 @@ class OpenAiOrchestrationTest extends TestCase
 
         $this->assertSame([$correct->id], collect($result['products'])->pluck('id')->all());
         $this->assertNotContains($wrong->id, collect($result['products'])->pluck('id')->all());
+
+        $recommendation = app(SalesToolbox::class)->execute('recommend_products', [
+            'query' => 'Galaktion', 'budget' => null, 'quantity' => null,
+            'category' => null, 'mood' => null, 'occasion' => null, 'limit' => 5,
+            'exclude_product_ids' => [], '_required_catalog_terms' => ['1919'],
+        ], $agent, $conversation);
+        $this->assertSame([$correct->id], collect($recommendation['recommendations'])->pluck('id')->all());
+
+        config(['services.openai.key' => 'test-key']);
+        $contextCalls = 0;
+        $orchestrationCalls = 0;
+        Http::fake(function ($request) use (&$contextCalls, &$orchestrationCalls, $correct) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (($request->data()['text']['format']['name'] ?? null) === 'catalog_follow_up') {
+                $contextCalls++;
+
+                return Http::response($this->catalogContextResponse([
+                    'is_catalog_follow_up' => true,
+                    // Reproduce a sampled resolver calling an author-name
+                    // expansion a replacement instead of a refinement.
+                    'catalog_scope_action' => 'replace',
+                    'resolved_query' => 'Galaktion Tabidze',
+                    'resolved_queries' => ['Galaktion Tabidze'],
+                    'catalog_match_scope' => 'entity_family',
+                ], 'author-year-context-'.$contextCalls));
+            }
+
+            $orchestrationCalls++;
+            if ($orchestrationCalls === 1) {
+                // Reproduce the live failure: semantic pre-routing misses the
+                // direct lookup and the model itself chooses the broad author
+                // search. The server must still inject the year constraint.
+                return Http::response(['id' => 'author-year-tool', 'output' => [[
+                    'type' => 'function_call', 'name' => 'search_products',
+                    'call_id' => 'author-year-call',
+                    'arguments' => json_encode([
+                        'query' => 'Galaktion', 'category' => null, 'max_price' => null,
+                        'match_scope' => 'entity_family',
+                    ]),
+                ]], 'usage' => []]);
+            }
+
+            return Http::response(['id' => 'author-year-final-'.$orchestrationCalls, 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => "I found {$correct->name}.",
+                    'intent' => 'discovery', 'confidence' => 1, 'handoff' => false,
+                    'escalation_reason' => null,
+                    'clarification_next_tool' => null, 'clarification_missing_input' => null,
+                    'product_ids' => [$correct->id], 'sources' => [],
+                    'factual_claims' => [[
+                        'type' => 'product', 'product_id' => $correct->id,
+                        'amount' => null, 'quantity' => null, 'reference' => null,
+                    ]],
+                ])]],
+            ]], 'usage' => []]);
+        });
+
+        $liveConversation = $agent->conversations()->create([
+            'visitor_id' => 'author-year-live-path', 'status' => 'ai', 'channel' => 'widget',
+        ]);
+        $firstReply = app(SalesAgentService::class)->reply(
+            $agent,
+            "Do you have Galaktion's book published in 1919?",
+            $liveConversation,
+        );
+        $this->assertSame([$correct->id], $firstReply['products']->pluck('id')->all());
+        $this->assertSame(
+            ['1919'],
+            data_get($liveConversation->fresh()->context, 'active_catalog_scope.required_catalog_terms'),
+        );
+
+        $firstRunSearch = collect(AgentRun::query()->latest('id')->firstOrFail()->tools_used)
+            ->firstWhere('name', 'search_products');
+        $this->assertSame(['1919'], data_get($firstRunSearch, 'arguments._required_catalog_terms'));
+        $this->assertSame(
+            [$correct->id],
+            collect(data_get($firstRunSearch, 'result.products', []))->pluck('id')->all(),
+        );
+
+        $secondReply = app(SalesAgentService::class)->reply(
+            $agent,
+            "Galaktion Tabidze's.",
+            $liveConversation,
+        );
+        $this->assertSame([$correct->id], $secondReply['products']->pluck('id')->all());
+        $this->assertSame(
+            ['1919'],
+            data_get($liveConversation->fresh()->context, 'active_catalog_scope.required_catalog_terms'),
+        );
+        $this->assertNotContains($wrong->id, $secondReply['products']->pluck('id')->all());
     }
 
     private function catalogContextResponse(array $overrides, string $id): array
