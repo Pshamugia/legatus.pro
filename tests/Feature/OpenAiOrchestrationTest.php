@@ -6014,6 +6014,57 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertContains('recommend_products', $reply['tools_used']);
     }
 
+    public function test_catalog_backed_year_remains_mandatory_when_semantic_resolution_keeps_only_the_author(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $agent->update(['settings' => array_merge($agent->settings ?? [], [
+            'catalog_search_url' => '',
+            'catalog_suggest_url' => '',
+        ])]);
+        $correct = $agent->products()->create([
+            'name' => 'The Artistic Flowers Facsimile',
+            'description' => 'A facsimile preserving every detail of the volume published in 1919.',
+            'search_text' => 'The Artistic Flowers Facsimile Galaktion',
+            'price' => 20,
+            'stock' => 5,
+            'is_active' => true,
+            'metadata' => ['author' => 'Galaktion'],
+        ]);
+        $wrong = $agent->products()->create([
+            'name' => 'Five Georgian Poets including Galaktion',
+            'description' => 'A modern anthology of several poets.',
+            'search_text' => 'Five Georgian Poets Galaktion',
+            'price' => 20,
+            'stock' => 5,
+            'is_active' => true,
+            'metadata' => ['author' => 'Galaktion'],
+        ]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'author-year-constraint', 'status' => 'ai', 'channel' => 'widget',
+        ]);
+        $constraints = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'catalogBackedNumericConstraintsInCurrentTurn');
+        $this->assertSame(
+            ['1919'],
+            $constraints->invoke(
+                app(OpenAiSalesOrchestrator::class),
+                $agent,
+                "Do you have Galaktion's book published in 1919?",
+            )->all(),
+        );
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'Galaktion', 'category' => null, 'language' => null,
+            'match_scope' => 'entity_family', 'max_price' => null,
+            'exclude_product_ids' => [], '_entity_family_match' => true,
+            '_required_catalog_terms' => ['1919'],
+        ], $agent, $conversation);
+
+        $this->assertSame([$correct->id], collect($result['products'])->pluck('id')->all());
+        $this->assertNotContains($wrong->id, collect($result['products'])->pluck('id')->all());
+    }
+
     private function catalogContextResponse(array $overrides, string $id): array
     {
         $context = array_replace([

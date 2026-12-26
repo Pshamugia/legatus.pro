@@ -283,6 +283,27 @@ class SalesToolbox
             $products = $products->reject(fn (array $product): bool => $excludedProductIds->contains((int) ($product['id'] ?? 0)))->values();
             $unavailableProducts = $unavailableProducts->reject(fn (array $product): bool => $excludedProductIds->contains((int) ($product['id'] ?? 0)))->values();
         }
+        $requiredCatalogTerms = collect($a['_required_catalog_terms'] ?? [])
+            ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
+            ->unique()
+            ->values();
+        if ($requiredCatalogTerms->isNotEmpty()) {
+            $matchingIds = $agent->customerProducts()
+                ->where('is_active', true)
+                ->whereIn('products.id', collect($products)->merge($unavailableProducts)->pluck('id')->all())
+                ->get(['id', 'name', 'category', 'description', 'metadata'])
+                ->filter(fn ($product): bool => $requiredCatalogTerms->every(
+                    fn (string $term): bool => $this->productMatchesRequiredCatalogTerm($product, $term),
+                ))
+                ->pluck('id')
+                ->map(fn ($id): int => (int) $id);
+            $products = $products->filter(
+                fn (array $product): bool => $matchingIds->contains((int) ($product['id'] ?? 0)),
+            )->values();
+            $unavailableProducts = $unavailableProducts->filter(
+                fn (array $product): bool => $matchingIds->contains((int) ($product['id'] ?? 0)),
+            )->values();
+        }
         $didYouMean = null;
         if ($products->isEmpty()
             && $unavailableProducts->isEmpty()
@@ -1761,6 +1782,33 @@ class SalesToolbox
         }
 
         return false;
+    }
+
+    private function productMatchesRequiredCatalogTerm($product, string $value): bool
+    {
+        $pattern = '/(?<!\d)'.preg_quote($value, '/').'(?!\d)/u';
+        $metadata = (array) $product->metadata;
+        $evidence = [
+            $product->name,
+            $product->category,
+            $product->description,
+            data_get($metadata, 'publication_year'),
+            data_get($metadata, 'published_year'),
+            data_get($metadata, 'release_year'),
+            data_get($metadata, 'year'),
+            data_get($metadata, 'publication_date'),
+            data_get($metadata, 'published_date'),
+            data_get($metadata, 'release_date'),
+            data_get($metadata, 'bibliographic.publication_year'),
+            data_get($metadata, 'bibliographic.published_year'),
+            data_get($metadata, 'attributes.publication_year'),
+            data_get($metadata, 'attributes.published_year'),
+        ];
+
+        return collect($evidence)->contains(
+            fn ($candidate): bool => is_scalar($candidate)
+                && preg_match($pattern, strip_tags((string) $candidate)) === 1,
+        );
     }
 
     /** @return list<string> */

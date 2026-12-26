@@ -290,6 +290,7 @@ class OpenAiSalesOrchestrator
         if (is_array($catalogContext)
             && ($catalogContext['is_catalog_follow_up'] ?? false) === true
             && ($catalogContext['recommendation_scope'] ?? 'none') === 'none') {
+            $requiredCatalogTerms = $this->catalogBackedNumericConstraintsInCurrentTurn($agent, $message);
             $recentIds = $this->activeCatalogProductIds($conversation);
             $excludedIds = collect($catalogContext['exclude_product_ids'] ?? [])
                 ->map(fn ($id): int => (int) $id)->intersect($recentIds)->unique()->values();
@@ -321,6 +322,7 @@ class OpenAiSalesOrchestrator
                     '_return_all_matches' => $expectsCompleteSet,
                     '_preserve_exact_identity' => $explicitNameIdentity !== null,
                     '_required_name_identity' => $explicitNameIdentity,
+                    '_required_catalog_terms' => $requiredCatalogTerms->all(),
                 ];
                 $individualSearches = $resolvedQueries->map(function (string $query) use ($arguments, $agent, $conversation): array {
                     $queryArguments = array_replace($arguments, ['query' => $query]);
@@ -403,6 +405,7 @@ class OpenAiSalesOrchestrator
                             '_identity_match' => $matchScope === 'exact_identity',
                             '_entity_family_match' => $matchScope === 'entity_family',
                             '_return_all_matches' => $expectsCompleteSet,
+                            '_required_catalog_terms' => $requiredCatalogTerms->all(),
                         ];
                         $individualSearches = $resolvedQueries->map(function (string $query) use ($arguments, $agent, $conversation): array {
                             $queryArguments = array_replace($arguments, ['query' => $query]);
@@ -509,6 +512,7 @@ class OpenAiSalesOrchestrator
                     'explicit_name_identity' => $explicitNameIdentity,
                     'exclude_product_ids' => $excludedIds->all(),
                     'expects_complete_set' => $expectsCompleteSet,
+                    'required_catalog_terms' => $requiredCatalogTerms->all(),
                 ]];
                 foreach ($individualSearches as $search) {
                     $used[] = ['name' => 'search_products', 'arguments' => $search['arguments'], 'result' => $search['result']];
@@ -3406,6 +3410,49 @@ class OpenAiSalesOrchestrator
                 $candidate['length'],
             ))
             ->value('name');
+    }
+
+    private function catalogBackedNumericConstraintsInCurrentTurn(Agent $agent, string $message): Collection
+    {
+        preg_match_all('/(?<!\d)\d{4}(?!\d)/u', $message, $matches);
+        $candidates = collect($matches[0] ?? [])->unique()->values();
+        if ($candidates->isEmpty()) {
+            return collect();
+        }
+
+        $products = $agent->customerProducts()
+            ->where('is_active', true)
+            ->limit(5000)
+            ->get(['name', 'category', 'description', 'metadata']);
+
+        return $candidates->filter(function (string $candidate) use ($products): bool {
+            $pattern = '/(?<!\d)'.preg_quote($candidate, '/').'(?!\d)/u';
+
+            return $products->contains(function ($product) use ($pattern): bool {
+                $metadata = (array) $product->metadata;
+                $evidence = [
+                    $product->name,
+                    $product->category,
+                    $product->description,
+                    data_get($metadata, 'publication_year'),
+                    data_get($metadata, 'published_year'),
+                    data_get($metadata, 'release_year'),
+                    data_get($metadata, 'year'),
+                    data_get($metadata, 'publication_date'),
+                    data_get($metadata, 'published_date'),
+                    data_get($metadata, 'release_date'),
+                    data_get($metadata, 'bibliographic.publication_year'),
+                    data_get($metadata, 'bibliographic.published_year'),
+                    data_get($metadata, 'attributes.publication_year'),
+                    data_get($metadata, 'attributes.published_year'),
+                ];
+
+                return collect($evidence)->contains(
+                    fn ($value): bool => is_scalar($value)
+                        && preg_match($pattern, strip_tags((string) $value)) === 1,
+                );
+            });
+        })->values();
     }
 
     private function activeCatalogProductIds(Conversation $conversation): Collection
