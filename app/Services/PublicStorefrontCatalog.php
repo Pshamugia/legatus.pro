@@ -100,7 +100,7 @@ class PublicStorefrontCatalog
                     $this->ingestion->importDiscoveredUrlProducts($source, $parsedProducts);
                 }
                 if ($products !== []) {
-                    $products = $this->enrichOriginalPrices($products, $parts);
+                    $products = $this->enrichProductDetails($products, $parts);
                     $result = $this->ingestion->importDiscoveredUrlProducts($source, $products);
 
                     return [
@@ -390,17 +390,34 @@ class PublicStorefrontCatalog
     /** @param list<array> $products
      * @return list<array>
      */
-    private function enrichOriginalPrices(array $products, array $catalogParts): array
+    private function enrichProductDetails(array $products, array $catalogParts): array
     {
         foreach (array_slice(array_keys($products), 0, 3) as $index) {
             $url = (string) ($products[$index]['url'] ?? '');
-            if (($products[$index]['original_price'] ?? null) !== null || ! $this->sameOriginProductUrl($url, $catalogParts)) {
+            if (! $this->sameOriginProductUrl($url, $catalogParts)) {
                 continue;
             }
 
             try {
                 $detail = $this->ingestion->fetchPublicUrl($url, ['Accept' => 'text/html']);
-                $products[$index]['attributes'] = $this->ingestion->storefrontAttributeFactsFromHtml($detail->body());
+                $structuredProduct = collect($this->ingestion->structuredProductsFromHtml($detail->body()))
+                    ->first(fn ($product): bool => is_array($product));
+                if (is_array($structuredProduct)) {
+                    // Search cards identify candidates, but they intentionally
+                    // carry only a small subset of product facts. Fill every
+                    // missing structured product field from the detail page;
+                    // keep the fresher listing price, URL and availability.
+                    $products[$index] = array_replace($structuredProduct, $products[$index]);
+                }
+                $products[$index]['attributes'] = collect([
+                    ...((array) ($structuredProduct['attributes'] ?? [])),
+                    ...((array) ($structuredProduct['additionalProperty'] ?? [])),
+                    ...$this->ingestion->storefrontAttributeFactsFromHtml($detail->body()),
+                ])->values()->all();
+                $description = $this->ingestion->productDescriptionFromHtml($detail->body());
+                if ($description !== '') {
+                    $products[$index]['description'] = $description;
+                }
                 $originalPrice = $this->ingestion->storefrontOriginalPriceFromHtml($detail->body());
                 if ($originalPrice !== null && $originalPrice > (float) ($products[$index]['price'] ?? 0)) {
                     $products[$index]['original_price'] = $originalPrice;

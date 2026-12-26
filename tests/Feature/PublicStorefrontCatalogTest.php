@@ -120,6 +120,72 @@ class PublicStorefrontCatalogTest extends TestCase
         Http::assertSentCount(4);
     }
 
+    public function test_public_search_reads_detail_description_before_applying_a_required_catalog_term(): void
+    {
+        [$agent, $conversation] = $this->context();
+        $searchHtml = <<<'HTML'
+        <div id="search-results">
+          <div class="card book-card">
+            <a class="card-link" href="https://bukinistebi.ge/books/anthology/2773"><img src="https://bukinistebi.ge/storage/anthology.webp"></a>
+            <h2 class="book-title-strong">Modern Anthology</h2>
+            <a class="book-author-link">Galaktion</a>
+            <p>₾ <span>20.00</span></p>
+            <button class="toggle-cart-btn">Add</button>
+          </div>
+          <div class="card book-card">
+            <a class="card-link" href="https://bukinistebi.ge/books/artistic-flowers/2052"><img src="https://bukinistebi.ge/storage/artistic-flowers.webp"></a>
+            <h2 class="book-title-strong">Artistic Flowers</h2>
+            <a class="book-author-link">Galaktion</a>
+            <p><span class="text-secondary">₾ 20.00</span> ₾ <span>14.00</span></p>
+            <button class="toggle-cart-btn">Add</button>
+          </div>
+        </div>
+        HTML;
+        Http::fake(function ($request) use ($searchHtml) {
+            if (str_contains($request->url(), '/search?title=')) {
+                return Http::response($searchHtml, 200, ['Content-Type' => 'text/html']);
+            }
+            if (str_contains($request->url(), '/books/anthology/2773')) {
+                return Http::response('<section id="description">A modern anthology first published in 1987.</section>');
+            }
+            if (str_contains($request->url(), '/books/artistic-flowers/2052')) {
+                return Http::response(<<<'HTML'
+                <script type="application/ld+json">
+                {"@type":"Product","name":"Artistic Flowers","offers":{"price":"14.00","priceCurrency":"GEL"},"additionalProperty":[{"@type":"PropertyValue","name":"Weight","value":"2 kg"}]}
+                </script>
+                <section id="description">A facsimile preserving every detail of the volume published in 1919.</section>
+                HTML);
+            }
+
+            return Http::response(['items' => [], 'didYouMean' => null]);
+        });
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'Galaktion',
+            'category' => null,
+            'language' => null,
+            'match_scope' => 'entity_family',
+            'max_price' => null,
+            'exclude_product_ids' => [],
+            '_required_catalog_terms' => ['1919'],
+        ], $agent, $conversation);
+
+        $this->assertSame(['Artistic Flowers'], collect($result['products'])->pluck('name')->all());
+        $this->assertStringContainsString(
+            '1919',
+            (string) $agent->products()->where('name', 'Artistic Flowers')->value('description'),
+        );
+        $this->assertContains('Weight', data_get(
+            $agent->products()->where('name', 'Artistic Flowers')->firstOrFail()->metadata,
+            'attributes',
+        ));
+        $this->assertContains('2 kg', data_get(
+            $agent->products()->where('name', 'Artistic Flowers')->firstOrFail()->metadata,
+            'attributes',
+        ));
+        $this->assertSame([], $result['unavailable_products']);
+    }
+
     public function test_public_search_never_follows_a_cross_origin_product_url(): void
     {
         [$agent, $conversation] = $this->context();
