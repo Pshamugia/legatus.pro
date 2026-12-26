@@ -189,6 +189,17 @@ class SalesToolbox
             );
         };
         $matches = $localSearch();
+        if ($entityFamilyMatch && $matches->isEmpty() && count($termGroups) === 1) {
+            $correctedEntity = $this->closestCatalogEntityCorrection($agent, $termGroups);
+            if ($correctedEntity !== null) {
+                // A clear person/brand/series request must not require the
+                // customer to repeat a full canonical name merely because one
+                // letter was mistyped or the word is inflected. The correction
+                // comes only from a unique tenant-owned entity identity.
+                $termGroups = $this->searchTermGroups($correctedEntity);
+                $matches = $localSearch();
+            }
+        }
         if ($identityMatch && ! $preserveExactIdentity && $matches->isEmpty() && count($termGroups) > 1) {
             // Semantic resolution can occasionally leave conversational action
             // words around an otherwise exact tenant entity (for example an
@@ -2225,6 +2236,63 @@ class SalesToolbox
         }
 
         return is_string($best) && $best !== '' ? $best : null;
+    }
+
+    /** @param list<list<string>> $termGroups */
+    private function closestCatalogEntityCorrection(Agent $agent, array $termGroups): ?string
+    {
+        if (count($termGroups) !== 1) {
+            return null;
+        }
+
+        $queryTokens = collect($termGroups[0])
+            ->filter(fn ($token): bool => is_string($token) && mb_strlen($token) >= 4)
+            ->map(fn (string $token): string => Str::lower($token))
+            ->unique()
+            ->values();
+        if ($queryTokens->isEmpty()) {
+            return null;
+        }
+
+        $candidates = $agent->customerProducts()
+            ->where('is_active', true)
+            ->limit(5000)
+            ->get(['metadata'])
+            ->flatMap(function ($product): array {
+                $metadata = (array) $product->metadata;
+
+                return collect(['author', 'brand', 'creator', 'manufacturer', 'series'])
+                    ->map(fn (string $field): mixed => data_get($metadata, $field))
+                    ->filter(fn ($value): bool => is_string($value) && trim($value) !== '')
+                    ->map(fn (string $value): string => Str::squish($value))
+                    ->all();
+            })
+            ->unique(fn (string $value): string => Str::lower($value))
+            ->values();
+
+        $ranked = $candidates->map(function (string $identity) use ($queryTokens): ?array {
+            $identityTokens = collect(preg_split(
+                '/[^\p{L}\p{N}]+/u',
+                Str::lower($identity),
+                -1,
+                PREG_SPLIT_NO_EMPTY,
+            ) ?: [])->filter(fn (string $token): bool => mb_strlen($token) >= 4);
+            $distance = $queryTokens->crossJoin($identityTokens)
+                ->filter(fn (array $pair): bool => $this->sameSuggestionPrefix($pair[0], $pair[1]))
+                ->map(fn (array $pair): int => $this->utf8Distance($pair[0], $pair[1]))
+                ->filter(fn (int $value): bool => $value >= 1 && $value <= 2)
+                ->min();
+
+            return is_int($distance) ? ['identity' => $identity, 'distance' => $distance] : null;
+        })->filter()->sortBy('distance')->values();
+        if ($ranked->isEmpty()) {
+            return null;
+        }
+
+        $bestDistance = (int) $ranked->first()['distance'];
+        $best = $ranked->where('distance', $bestDistance)->pluck('identity')->unique()->values();
+
+        return $best->count() === 1 ? (string) $best->first() : null;
     }
 
     private function sameSuggestionPrefix(string $queryToken, string $candidateToken): bool

@@ -6167,6 +6167,46 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertNotContains($wrong->id, $secondReply['products']->pluck('id')->all());
     }
 
+    public function test_inflected_author_typo_is_resolved_from_the_tenant_catalog_without_customer_clarification(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'author-typo-year', 'status' => 'ai', 'channel' => 'widget',
+        ]);
+        $correct = $agent->products()->create([
+            'name' => 'Artistic Flowers',
+            'sku' => 'flowers-1919',
+            'description' => 'A facsimile preserving every detail of the volume published in 1919.',
+            'price' => 14,
+            'stock' => 82,
+            'is_active' => true,
+            'metadata' => ['author' => 'გალაკტიონ ტაბიძე'],
+        ]);
+        $agent->products()->create([
+            'name' => 'Modern Anthology',
+            'sku' => 'anthology-1987',
+            'description' => 'A modern anthology published in 1987.',
+            'price' => 20,
+            'stock' => 5,
+            'is_active' => true,
+            'metadata' => ['author' => 'გალაკტიონ ტაბიძე'],
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'გალაქტიონის',
+            'category' => null,
+            'language' => null,
+            'match_scope' => 'entity_family',
+            'max_price' => null,
+            'exclude_product_ids' => [],
+            '_required_catalog_terms' => ['1919'],
+        ], $agent, $conversation);
+
+        $this->assertSame([$correct->id], collect($result['products'])->pluck('id')->all());
+        $this->assertSame([], $result['unavailable_products']);
+    }
+
     private function catalogContextResponse(array $overrides, string $id): array
     {
         $context = array_replace([
