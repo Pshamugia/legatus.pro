@@ -290,7 +290,7 @@ class OpenAiSalesOrchestrator
         if (is_array($catalogContext)
             && ($catalogContext['is_catalog_follow_up'] ?? false) === true
             && ($catalogContext['recommendation_scope'] ?? 'none') === 'none') {
-            $requiredCatalogTerms = $this->catalogBackedNumericConstraintsInCurrentTurn($agent, $message);
+            $requiredCatalogTerms = $this->explicitFourDigitCatalogConstraintsInCurrentTurn($message);
             $recentIds = $this->activeCatalogProductIds($conversation);
             $excludedIds = collect($catalogContext['exclude_product_ids'] ?? [])
                 ->map(fn ($id): int => (int) $id)->intersect($recentIds)->unique()->values();
@@ -3412,47 +3412,20 @@ class OpenAiSalesOrchestrator
             ->value('name');
     }
 
-    private function catalogBackedNumericConstraintsInCurrentTurn(Agent $agent, string $message): Collection
+    private function explicitFourDigitCatalogConstraintsInCurrentTurn(string $message): Collection
     {
         preg_match_all('/(?<!\d)\d{4}(?!\d)/u', $message, $matches);
-        $candidates = collect($matches[0] ?? [])->unique()->values();
-        if ($candidates->isEmpty()) {
-            return collect();
-        }
+        $currencyAmounts = $this->currencyAmounts($message)
+            ->map(fn ($amount): string => (string) (int) round((float) $amount));
 
-        $products = $agent->customerProducts()
-            ->where('is_active', true)
-            ->limit(5000)
-            ->get(['name', 'category', 'description', 'metadata']);
-
-        return $candidates->filter(function (string $candidate) use ($products): bool {
-            $pattern = '/(?<!\d)'.preg_quote($candidate, '/').'(?!\d)/u';
-
-            return $products->contains(function ($product) use ($pattern): bool {
-                $metadata = (array) $product->metadata;
-                $evidence = [
-                    $product->name,
-                    $product->category,
-                    $product->description,
-                    data_get($metadata, 'publication_year'),
-                    data_get($metadata, 'published_year'),
-                    data_get($metadata, 'release_year'),
-                    data_get($metadata, 'year'),
-                    data_get($metadata, 'publication_date'),
-                    data_get($metadata, 'published_date'),
-                    data_get($metadata, 'release_date'),
-                    data_get($metadata, 'bibliographic.publication_year'),
-                    data_get($metadata, 'bibliographic.published_year'),
-                    data_get($metadata, 'attributes.publication_year'),
-                    data_get($metadata, 'attributes.published_year'),
-                ];
-
-                return collect($evidence)->contains(
-                    fn ($value): bool => is_scalar($value)
-                        && preg_match($pattern, strip_tags((string) $value)) === 1,
-                );
-            });
-        })->values();
+        // A four-digit edition/model/year can be the only discriminator that
+        // leads storefront discovery to the requested item. Preserve it before
+        // local evidence exists; explicit monetary amounts remain price
+        // constraints and must not be converted into catalogue text.
+        return collect($matches[0] ?? [])
+            ->unique()
+            ->reject(fn (string $candidate): bool => $currencyAmounts->contains($candidate))
+            ->values();
     }
 
     private function activeCatalogProductIds(Conversation $conversation): Collection

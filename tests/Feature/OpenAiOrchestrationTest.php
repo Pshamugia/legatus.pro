@@ -6032,6 +6032,17 @@ class OpenAiOrchestrationTest extends TestCase
             'is_active' => true,
             'metadata' => ['author' => 'Galaktion'],
         ]);
+        foreach (range(1, 8) as $index) {
+            $agent->products()->create([
+                'name' => "Modern Galaktion Collection {$index}",
+                'description' => 'A different modern collection.',
+                'search_text' => "Modern Galaktion Collection {$index}",
+                'price' => 20,
+                'stock' => 5,
+                'is_active' => true,
+                'metadata' => ['author' => 'Galaktion'],
+            ]);
+        }
         $wrong = $agent->products()->create([
             'name' => 'Five Georgian Poets including Galaktion',
             'description' => 'A modern anthology of several poets.',
@@ -6044,12 +6055,11 @@ class OpenAiOrchestrationTest extends TestCase
         $conversation = $agent->conversations()->create([
             'visitor_id' => 'author-year-constraint', 'status' => 'ai', 'channel' => 'widget',
         ]);
-        $constraints = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'catalogBackedNumericConstraintsInCurrentTurn');
+        $constraints = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'explicitFourDigitCatalogConstraintsInCurrentTurn');
         $this->assertSame(
             ['1919'],
             $constraints->invoke(
                 app(OpenAiSalesOrchestrator::class),
-                $agent,
                 "Do you have Galaktion's book published in 1919?",
             )->all(),
         );

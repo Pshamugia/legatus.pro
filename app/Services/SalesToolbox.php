@@ -73,6 +73,10 @@ class SalesToolbox
     private function search(Agent $agent, Conversation $conversation, array $a): array
     {
         $rawQuery = Str::squish((string) $a['query']);
+        $requiredCatalogTerms = collect($a['_required_catalog_terms'] ?? [])
+            ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
+            ->unique()
+            ->values();
         $allowSkuLookup = ! $this->skuLookupDisabled($agent);
         if (! $allowSkuLookup
             && $this->isBareNumericCatalogQuery($rawQuery)) {
@@ -105,7 +109,7 @@ class SalesToolbox
         );
         $categoryIndexPending = $taxonomyProductIds === [];
         $presentationLimit = (bool) ($a['_return_all_matches'] ?? false) ? 50 : 6;
-        $localSearch = function () use ($agent, $conversation, $a, &$termGroups, $identityMatch, $entityFamilyMatch, $presentationLimit, &$taxonomyProductIds, $requiredNameTermGroups, $languageProductIds, $allowSkuLookup) {
+        $localSearch = function () use ($agent, $conversation, $a, &$termGroups, $identityMatch, $entityFamilyMatch, $presentationLimit, &$taxonomyProductIds, $requiredNameTermGroups, $requiredCatalogTerms, $languageProductIds, $allowSkuLookup) {
             if ($termGroups === [] && $languageProductIds === null) {
                 return collect();
             }
@@ -161,11 +165,18 @@ class SalesToolbox
             }
             $this->applyProductSearchFilters($q, $filters);
 
-            return $this->presentSearchProducts(
-                $q->limit(300)->get([
+            $candidates = $q->limit(300)->get([
                     'id', 'name', 'sku', 'category', 'description', 'search_text', 'metadata',
                     'price', 'stock', 'updated_at',
-                ]),
+                ]);
+            if ($requiredCatalogTerms->isNotEmpty()) {
+                $candidates = $candidates->filter(fn ($product): bool => $requiredCatalogTerms->every(
+                    fn (string $term): bool => $this->productMatchesRequiredCatalogTerm($product, $term),
+                ));
+            }
+
+            return $this->presentSearchProducts(
+                $candidates,
                 $conversation,
                 $authoritativeCategoryBrowse ? [] : $termGroups,
                 $authoritativeCategoryBrowse ? false : $identityMatch,
@@ -283,10 +294,6 @@ class SalesToolbox
             $products = $products->reject(fn (array $product): bool => $excludedProductIds->contains((int) ($product['id'] ?? 0)))->values();
             $unavailableProducts = $unavailableProducts->reject(fn (array $product): bool => $excludedProductIds->contains((int) ($product['id'] ?? 0)))->values();
         }
-        $requiredCatalogTerms = collect($a['_required_catalog_terms'] ?? [])
-            ->filter(fn ($term): bool => is_string($term) && preg_match('/^\d{4}$/', $term) === 1)
-            ->unique()
-            ->values();
         if ($requiredCatalogTerms->isNotEmpty()) {
             $matchingIds = $agent->customerProducts()
                 ->where('is_active', true)
