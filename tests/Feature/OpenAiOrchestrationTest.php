@@ -4519,6 +4519,79 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertSame([], $response->json('products'));
     }
 
+    public function test_a_complete_grounded_title_is_retried_before_an_exact_lookup_is_reported_missing(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->products()->update(['is_active' => false]);
+        $settings = $agent->settings ?? [];
+        unset($settings['catalog_search_url'], $settings['catalog_suggest_url']);
+        $agent->update(['settings' => $settings]);
+        $product = $agent->products()->create([
+            'name' => 'არტისტული ყვავილები',
+            'description' => 'გალაკტიონ ტაბიძის პოეზიის კრებული.',
+            'search_text' => 'არტისტული ყვავილები გალაკტიონ ტაბიძე',
+            'price' => 48,
+            'stock' => 12,
+            'is_active' => true,
+            'metadata' => ['author' => 'გალაკტიონ ტაბიძე'],
+        ]);
+        $unrelated = $agent->products()->create([
+            'name' => 'ყვავილების ენციკლოპედია',
+            'search_text' => 'ყვავილების ენციკლოპედია',
+            'price' => 25,
+            'stock' => 3,
+            'is_active' => true,
+        ]);
+        config([
+            'services.openai.key' => 'test-key',
+            'services.openai.fallback_model' => config('services.openai.primary_model'),
+            'legatus.semantic_orchestration_enabled' => true,
+        ]);
+
+        Http::fakeSequence()
+            ->push(['results' => [['flagged' => false]]])
+            ->push(['id' => 'facsimile-search', 'output' => [[
+                'type' => 'function_call',
+                'name' => 'search_products',
+                'call_id' => 'facsimile-search-call',
+                'arguments' => json_encode([
+                    'query' => 'არტისტული ყვავილების ფაქსიმილური გამოცემა',
+                    'category' => null,
+                    'language' => null,
+                    'match_scope' => 'exact_identity',
+                    'max_price' => null,
+                    'exclude_product_ids' => [],
+                ]),
+            ]], 'usage' => []])
+            ->push(['id' => 'incorrect-miss-draft', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'სამწუხაროდ, ეს კონკრეტული პროდუქტი კატალოგში ვერ მოვიძიე.',
+                    'is_existing_order_request' => false,
+                    'existing_order_request_evidence' => null,
+                    'intent' => 'discovery',
+                    'confidence' => 1,
+                    'handoff' => false,
+                    'escalation_reason' => null,
+                    'clarification_next_tool' => null,
+                    'clarification_missing_input' => null,
+                    'product_ids' => [],
+                    'sources' => [],
+                    'factual_claims' => [],
+                ])]],
+            ]], 'usage' => []]);
+
+        $response = $this->postJson("/demo/{$agent->slug}/message", [
+            'message' => 'არტისტული ყვავილების ფაქსიმილური გამოცემა ხომ გაქვთ მარაგში? სასაჩუქროდ მინდა შევუკვეთო',
+        ])->assertOk();
+
+        $this->assertSame([$product->id], collect($response->json('products'))->pluck('id')->all());
+        $this->assertStringContainsString('სავარაუდოდ, ამ პროდუქტს გულისხმობთ', $response->json('text'));
+        $this->assertStringContainsString('48.00 ₾', $response->json('text'));
+        $this->assertStringNotContainsString('ვერ მოვიძიე', $response->json('text'));
+        $this->assertStringNotContainsString($unrelated->name, $response->json('text'));
+    }
+
     public function test_a_direct_exact_request_cannot_turn_an_unrelated_catalog_item_into_an_unsolicited_offer(): void
     {
         $this->seed();

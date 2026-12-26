@@ -432,6 +432,61 @@ class OpenAiSalesOrchestrator
                         ]];
                     }
                 }
+                if ($matchScope === 'exact_identity'
+                    && ($result['products'] ?? []) === []
+                    && ($result['unavailable_products'] ?? []) === []) {
+                    $groundedCatalogName = $this->groundedCatalogNameInCurrentTurn($agent, $message);
+                    $alreadySearchedGroundedName = $groundedCatalogName !== null
+                        && $resolvedQueries->contains(
+                            fn (string $query): bool => Str::lower(Str::squish($query))
+                                === Str::lower(Str::squish($groundedCatalogName)),
+                        );
+                    if ($groundedCatalogName !== null && ! $alreadySearchedGroundedName) {
+                        // The customer's complete wording can contain a verified
+                        // catalogue title plus an unverified edition, format or
+                        // purchase qualifier. An empty lookup must not become a
+                        // false "not found" when that complete tenant-owned title
+                        // is visibly present. Retry only the full grounded title;
+                        // the eventual reply remains tentative about the extra
+                        // wording and never upgrades it to verified metadata.
+                        $groundedArguments = array_replace($arguments, [
+                            'query' => $groundedCatalogName,
+                            '_preserve_exact_identity' => true,
+                            '_required_name_identity' => $groundedCatalogName,
+                            '_grounded_name_recovery' => true,
+                        ]);
+                        $groundedResult = $this->tools->execute(
+                            'search_products',
+                            $groundedArguments,
+                            $agent,
+                            $conversation,
+                        );
+                        if (($groundedResult['ok'] ?? false) === true
+                            && (collect(array_merge(
+                                $groundedResult['products'] ?? [],
+                                $groundedResult['unavailable_products'] ?? [],
+                            ))->isNotEmpty())) {
+                            $individualSearches->push([
+                                'arguments' => $groundedArguments,
+                                'result' => $groundedResult,
+                            ]);
+                            $result = $groundedResult;
+                            $catalogContext['resolved_query'] = $groundedCatalogName;
+                            $catalogContext['resolved_queries'] = [$groundedCatalogName];
+                            $catalogContext['_grounded_name_recovery'] = [
+                                'canonical_name' => $groundedCatalogName,
+                                'requested_query' => $resolvedQuery,
+                            ];
+                            $resolvedQuery = $groundedCatalogName;
+                            $resolvedQueries = collect([$groundedCatalogName]);
+                            $arguments = $groundedArguments;
+                            $used[] = ['name' => 'grounded_catalog_name_recovery', 'arguments' => [
+                                'requested_query' => data_get($catalogContext, '_grounded_name_recovery.requested_query'),
+                                'canonical_name' => $groundedCatalogName,
+                            ], 'result' => ['ok' => true]];
+                        }
+                    }
+                }
                 if ($individualSearches->count() === 1) {
                     $individualSearches = collect([[
                         'arguments' => $arguments,
@@ -1020,6 +1075,48 @@ class OpenAiSalesOrchestrator
                 $result = $this->tools->execute($toolName, $args, $agent, $conversation);
                 $stockCalls = [];
                 if ($toolName === 'search_products') {
+                    $exactIdentitySearch = ($args['_identity_match'] ?? false) === true
+                        || ($args['match_scope'] ?? null) === 'exact_identity'
+                        || $explicitNameIdentity !== null;
+                    if ($exactIdentitySearch
+                        && ($result['ok'] ?? false) === true
+                        && ($result['products'] ?? []) === []
+                        && ($result['unavailable_products'] ?? []) === []) {
+                        $groundedCatalogName = $this->groundedCatalogNameInCurrentTurn($agent, $message);
+                        $sameGroundedQuery = $groundedCatalogName !== null
+                            && Str::lower(Str::squish((string) ($args['query'] ?? '')))
+                                === Str::lower(Str::squish($groundedCatalogName));
+                        if ($groundedCatalogName !== null && ! $sameGroundedQuery) {
+                            $groundedArguments = array_replace($args, [
+                                'query' => $groundedCatalogName,
+                                'match_scope' => 'exact_identity',
+                                '_identity_match' => true,
+                                '_entity_family_match' => false,
+                                '_preserve_exact_identity' => true,
+                                '_required_name_identity' => $groundedCatalogName,
+                                '_grounded_name_recovery' => true,
+                            ]);
+                            $groundedResult = $this->tools->execute(
+                                'search_products',
+                                $groundedArguments,
+                                $agent,
+                                $conversation,
+                            );
+                            if (($groundedResult['ok'] ?? false) === true
+                                && collect(array_merge(
+                                    $groundedResult['products'] ?? [],
+                                    $groundedResult['unavailable_products'] ?? [],
+                                ))->isNotEmpty()) {
+                                $used[] = ['name' => 'search_products', 'arguments' => $args, 'result' => $result];
+                                $used[] = ['name' => 'grounded_catalog_name_recovery', 'arguments' => [
+                                    'requested_query' => (string) ($args['query'] ?? ''),
+                                    'canonical_name' => $groundedCatalogName,
+                                ], 'result' => ['ok' => true]];
+                                $args = $groundedArguments;
+                                $result = $groundedResult;
+                            }
+                        }
+                    }
                     [$result, $stockCalls] = $this->verifySearchResultStock($result, $agent, $conversation);
                 }
                 $used[] = ['name' => $toolName, 'arguments' => $args, 'result' => $result];
@@ -1410,6 +1507,15 @@ class OpenAiSalesOrchestrator
         }
         $successfulCatalogSearches = $usedCollection->where('name', 'search_products')
             ->filter(fn (array $call): bool => (bool) data_get($call, 'result.ok', false));
+        $groundedNameRecoveryReply = $this->verifiedGroundedNameRecoveryReply(
+            $agent,
+            $message,
+            $catalogContext,
+            $usedCollection,
+        );
+        if ($groundedNameRecoveryReply !== null) {
+            $data = $groundedNameRecoveryReply;
+        }
         $linkedCommentProductId = data_get($conversation->context, 'reply_mode') === 'public_comment'
             ? (int) data_get($conversation->context, 'comment_product_id', 0)
             : 0;
@@ -2398,6 +2504,115 @@ class OpenAiSalesOrchestrator
             'confidence' => 1,
             'handoff' => false,
             'escalation_reason' => null,
+            'product_ids' => [$productId],
+            'sources' => [],
+            'factual_claims' => $claims,
+        ];
+    }
+
+    private function verifiedGroundedNameRecoveryReply(
+        Agent $agent,
+        string $customerMessage,
+        ?array $catalogContext,
+        Collection $used,
+    ): ?array {
+        $canonicalName = trim((string) (
+            data_get($catalogContext, '_grounded_name_recovery.canonical_name')
+            ?? data_get($used->where('name', 'grounded_catalog_name_recovery')->last(), 'arguments.canonical_name')
+            ?? ''
+        ));
+        if ($canonicalName === '') {
+            return null;
+        }
+
+        $search = $used->where('name', 'search_products')->first(
+            fn (array $call): bool => data_get($call, 'arguments._grounded_name_recovery') === true
+                && data_get($call, 'result.ok') === true,
+        );
+        if (! is_array($search)) {
+            return null;
+        }
+
+        $products = collect(array_merge(
+            data_get($search, 'result.products', []),
+            data_get($search, 'result.unavailable_products', []),
+        ))->filter(fn ($product): bool => is_array($product) && (int) ($product['id'] ?? 0) > 0)
+            ->unique(fn (array $product): int => (int) $product['id'])
+            ->values();
+        if ($products->isEmpty()) {
+            return null;
+        }
+
+        $georgian = preg_match('/[\x{10A0}-\x{10FF}]/u', $customerMessage) === 1;
+        if ($products->count() > 1) {
+            return [
+                'text' => $georgian
+                    ? "ბაზაში მოვიძიე „{$canonicalName}“ — სავარაუდოდ, ამ სათაურს გულისხმობთ. შესაბამისი ვარიანტები ქვემოთ შეგიძლიათ გადაამოწმოთ."
+                    : "I found “{$canonicalName}” in the catalog, which is likely the title you mean. You can review the matching options below.",
+                'intent' => 'discovery',
+                'confidence' => 1,
+                'handoff' => false,
+                'escalation_reason' => null,
+                'clarification_next_tool' => null,
+                'clarification_missing_input' => null,
+                'product_ids' => $products->pluck('id')->map(fn ($id): int => (int) $id)->all(),
+                'sources' => [],
+                'factual_claims' => $products->map(fn (array $product): array => [
+                    'type' => 'product', 'product_id' => (int) $product['id'],
+                    'amount' => null, 'quantity' => null, 'reference' => null,
+                ])->all(),
+            ];
+        }
+
+        $product = $products->first();
+        $productId = (int) $product['id'];
+        $stock = $used->where('name', 'check_stock')
+            ->pluck('result')
+            ->first(fn ($result): bool => is_array($result)
+                && ($result['ok'] ?? false) === true
+                && (int) ($result['product_id'] ?? 0) === $productId);
+        if (! is_array($stock) || ! is_bool($stock['available'] ?? null)) {
+            return null;
+        }
+
+        $name = trim((string) ($product['name'] ?? $stock['name'] ?? $canonicalName));
+        $available = (bool) $stock['available'];
+        $price = is_numeric($stock['price'] ?? null) ? (float) $stock['price'] : null;
+        $prefix = $georgian
+            ? "ბაზაში მოვიძიე „{$name}“ — სავარაუდოდ, ამ პროდუქტს გულისხმობთ. "
+            : "I found “{$name}” in the catalog, which is likely the product you mean. ";
+        if ($available) {
+            $text = $prefix.($georgian
+                ? 'ამჟამად საიტზე ხელმისაწვდომია.'
+                : 'It is currently available on the website.');
+            if ($price !== null) {
+                $text .= $georgian
+                    ? ' ფასი: '.number_format($price, 2, '.', '').' ₾.'
+                    : ' Price: '.number_format($price, 2, '.', '').' GEL.';
+            }
+        } else {
+            $text = $prefix.$this->soldOutReplyText($agent, $customerMessage, $productId, $name);
+        }
+
+        $claims = [[
+            'type' => 'product', 'product_id' => $productId,
+            'amount' => null, 'quantity' => null, 'reference' => null,
+        ]];
+        if ($available && $price !== null) {
+            $claims[] = [
+                'type' => 'price', 'product_id' => $productId,
+                'amount' => $price, 'quantity' => null, 'reference' => null,
+            ];
+        }
+
+        return [
+            'text' => $text,
+            'intent' => $available ? 'stock' : 'discovery',
+            'confidence' => 1,
+            'handoff' => false,
+            'escalation_reason' => null,
+            'clarification_next_tool' => null,
+            'clarification_missing_input' => null,
             'product_ids' => [$productId],
             'sources' => [],
             'factual_claims' => $claims,
