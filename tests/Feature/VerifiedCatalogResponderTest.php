@@ -240,7 +240,7 @@ class VerifiedCatalogResponderTest extends TestCase
         $this->assertStringNotContainsString('გაინტერესებთ შეძენა?', $reply['text']);
     }
 
-    public function test_sold_out_product_offers_only_available_alternatives_from_its_taxonomy(): void
+    public function test_sold_out_product_never_offers_an_alternative_without_an_explicit_request(): void
     {
         [$agent, $conversation] = $this->context();
         $soldOut = $agent->products()->create([
@@ -272,12 +272,13 @@ class VerifiedCatalogResponderTest extends TestCase
 
         $reply = app(VerifiedCatalogResponder::class)->respond($agent, $conversation, 'ძველი თრილერი გაქვთ?');
 
-        $this->assertSame([$alternative->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertSame([$soldOut->id], collect($reply['products'])->pluck('id')->all());
         $this->assertStringContainsString($soldOut->name, $reply['text']);
         $this->assertStringContainsString('ამჟამად მარაგში არ არის', $reply['text']);
-        $this->assertStringContainsString('იმავე კატეგორიიდან', $reply['text']);
-        $this->assertStringContainsString($alternative->name, $reply['text']);
+        $this->assertStringNotContainsString('იმავე კატეგორიიდან', $reply['text']);
+        $this->assertStringNotContainsString($alternative->name, $reply['text']);
         $this->assertStringNotContainsString($unrelated->name, $reply['text']);
+        $this->assertNotContains('recommend_products', $reply['tools_used']);
     }
 
     public function test_availability_only_product_says_only_that_it_is_in_stock_without_treating_one_as_quantity(): void

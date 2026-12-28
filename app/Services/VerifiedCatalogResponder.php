@@ -220,20 +220,6 @@ class VerifiedCatalogResponder
             ->values()
             ->all();
 
-        if ($verified->every(fn (array $check): bool => ! $this->checkIsAvailable($check))) {
-            $alternativeReply = $this->soldOutAlternatives(
-                $agent,
-                $conversation,
-                $models->first(),
-                $lines->first(),
-                $georgian,
-                $sources,
-            );
-            if ($alternativeReply !== null) {
-                return $alternativeReply;
-            }
-        }
-
         $allSoldOut = $verified->every(fn (array $check): bool => ! $this->checkIsAvailable($check));
         $nextStep = $allSoldOut
             ? ''
@@ -405,87 +391,6 @@ class VerifiedCatalogResponder
             'escalation_reason' => null, 'products' => $models,
             'sources' => [['label' => 'Verified product catalog', 'type' => 'catalog']],
             'tools_used' => ['remember_recent_products', 'recommend_products'],
-        ];
-    }
-
-    private function soldOutAlternatives(
-        Agent $agent,
-        Conversation $conversation,
-        $seed,
-        ?string $soldOutLine,
-        bool $georgian,
-        array $sources,
-    ): ?array {
-        if (! $seed || ! is_string($soldOutLine)) {
-            return null;
-        }
-
-        $taxonomy = collect((array) data_get($seed->metadata, 'genres', []))
-            ->merge((array) data_get($seed->metadata, 'taxonomy', []))
-            ->merge((array) data_get($seed->metadata, 'tags', []))
-            ->merge((array) data_get($seed->metadata, 'product_types', []))
-            ->merge(array_filter([data_get($seed->metadata, 'product_type')]))
-            ->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
-            ->map(fn ($value): string => trim((string) $value))
-            ->unique(fn (string $value): string => Str::lower($value))
-            ->values();
-        $category = trim((string) $seed->category);
-        $query = $taxonomy->isNotEmpty()
-            ? $taxonomy->implode(' ')
-            : ($this->categoryIsSpecificEnough($agent, $category) ? $category : '');
-        if ($query === '') {
-            return null;
-        }
-
-        $recommendation = $this->tools->execute('recommend_products', [
-            'query' => Str::limit($query, 300, ''),
-            'budget' => null,
-            'category' => $category !== '' ? $category : null,
-            'mood' => null,
-            'occasion' => null,
-            'limit' => 5,
-        ], $agent, $conversation);
-        if (($recommendation['ok'] ?? false) !== true) {
-            return null;
-        }
-
-        $ids = collect($recommendation['recommendations'] ?? [])
-            ->pluck('id')->map(fn ($id): int => (int) $id)
-            ->reject(fn (int $id): bool => $id === (int) $seed->id)
-            ->take(3)->values();
-        $alternatives = $agent->customerProducts()->whereIn('id', $ids)->get()
-            ->sortBy(fn ($product): int => (int) $ids->search((int) $product->id))->values();
-        $checks = $alternatives->mapWithKeys(fn ($product): array => [
-            $product->id => $this->tools->execute('check_stock', [
-                'product_id' => $product->id,
-                'quantity' => 1,
-            ], $agent, $conversation),
-        ])->filter(fn (array $check): bool => ($check['ok'] ?? false) === true && $this->checkIsAvailable($check));
-        $alternatives = $alternatives->filter(fn ($product): bool => $checks->has($product->id))->values();
-        if ($alternatives->isEmpty()) {
-            return null;
-        }
-
-        $alternativeLines = $alternatives->map(fn ($product): string => $this->productLine(
-            $product,
-            $checks->get($product->id, []),
-            $georgian,
-        ));
-        $this->rememberProducts($conversation, $alternatives->pluck('id')->all());
-
-        return [
-            'text' => $georgian
-                ? "{$soldOutLine}\nიმავე კატეგორიიდან შემიძლია შემოგთავაზოთ:\n{$alternativeLines->implode("\n")}"
-                : "{$soldOutLine}\nFrom the same category, I can offer:\n{$alternativeLines->implode("\n")}",
-            'intent' => 'recommendation',
-            'confidence' => .99,
-            'handoff' => false,
-            'escalation_reason' => null,
-            'products' => $alternatives,
-            'sources' => collect($sources)
-                ->merge($checks->pluck('source')->filter(fn ($item): bool => is_array($item)))
-                ->values()->all(),
-            'tools_used' => ['search_products', 'check_stock', 'recommend_products'],
         ];
     }
 

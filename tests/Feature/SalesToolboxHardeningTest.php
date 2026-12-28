@@ -44,6 +44,36 @@ class SalesToolboxHardeningTest extends TestCase
         $this->assertSame([$product->id], collect($result['products'])->pluck('id')->all());
     }
 
+    public function test_entity_family_search_never_expands_a_surname_into_a_longer_unrelated_surname(): void
+    {
+        [$agent, $correct, $conversation] = $this->context(stock: 3);
+        $correct->update([
+            'name' => 'საღამოები დიკანკასთან ახლოს',
+            'search_text' => 'საღამოები დიკანკასთან ახლოს ნიკოლაი გოგოლი მოთხრობები',
+            'metadata' => ['author' => 'ნიკოლაი გოგოლი'],
+        ]);
+        $unrelated = $agent->products()->create([
+            'name' => 'რჩეული მოთხრობები',
+            'search_text' => 'რჩეული მოთხრობები ზურაბ გოგოლაშვილი',
+            'price' => 18,
+            'stock' => 4,
+            'is_active' => true,
+            'metadata' => ['author' => 'ზურაბ გოგოლაშვილი'],
+        ]);
+
+        $result = app(SalesToolbox::class)->execute('search_products', [
+            'query' => 'გოგოლის',
+            'category' => null,
+            'language' => null,
+            'match_scope' => 'entity_family',
+            'max_price' => null,
+            'exclude_product_ids' => [],
+        ], $agent, $conversation);
+
+        $this->assertSame([$correct->id], collect($result['products'])->pluck('id')->all());
+        $this->assertNotContains($unrelated->id, collect($result['products'])->pluck('id')->all());
+    }
+
     public function test_catalog_language_is_a_tenant_scoped_filter_not_part_of_the_product_query(): void
     {
         [$agent, $product, $conversation] = $this->context(stock: 4);

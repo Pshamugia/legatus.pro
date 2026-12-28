@@ -647,6 +647,19 @@ class OpenAiSalesOrchestrator
             $catalogContext['recommendation_query'] = $catalogContext['resolved_query'];
             $catalogContext['recommendation_category'] = $catalogContext['resolved_category'] ?? null;
         }
+        // Recommendations are opt-in. A missing or sold-out product, an
+        // available category, or a model-selected tool never grants authority
+        // to suggest something else. Only the semantic customer request (or an
+        // explicit budgeted choice request parsed by the server) may do that.
+        $recommendationAuthorized = $recommendationScope !== 'none'
+            || $newBudgetRequest
+            || $continuedBudgetRequest
+            // Older and recovery orchestration paths do not always run the
+            // semantic resolver. Preserve their explicit recommendation flow;
+            // when the resolver did run, a direct inventory classification
+            // below remains authoritative and blocks suggestions.
+            || $catalogContext === null
+            || ($catalogContext['is_catalog_follow_up'] ?? false) !== true;
         $hasGroundedRecommendationConstraint = filled($catalogContext['recommendation_query'] ?? null)
             || filled($catalogContext['recommendation_category'] ?? null)
             || filled($catalogContext['recommendation_occasion'] ?? null);
@@ -933,12 +946,14 @@ class OpenAiSalesOrchestrator
                     );
                 }
                 $semanticResolution = collect($used)->firstWhere('name', 'resolve_catalog_context');
-                if ($toolName === 'recommend_products'
-                    && is_array($semanticResolution)
+                $directInventoryLookup = is_array($semanticResolution)
                     && data_get($semanticResolution, 'result.is_catalog_follow_up') === true
-                    && data_get($semanticResolution, 'result.recommendation_scope', 'none') === 'none') {
-                    // A direct inventory question does not authorize a
-                    // recommendation, even when a related catalog item exists.
+                    && data_get($semanticResolution, 'result.recommendation_scope', 'none') === 'none';
+                if ($toolName === 'recommend_products'
+                    && (! $recommendationAuthorized || $directInventoryLookup)) {
+                    // Once semantic resolution identifies a direct inventory
+                    // lookup, a model tool choice cannot create customer
+                    // consent to recommendations.
                     $result = ['ok' => true, 'recommendations' => [], 'not_requested' => true];
                     $used[] = ['name' => 'recommendation_boundary', 'arguments' => $args, 'result' => $result];
                     $outputs[] = ['type' => 'function_call_output', 'call_id' => $call['call_id'], 'output' => json_encode($result, JSON_UNESCAPED_UNICODE)];
@@ -1266,6 +1281,7 @@ class OpenAiSalesOrchestrator
                 || filled($recoveredContext['recommendation_occasion'] ?? null);
             if ($recoveredScope !== 'none' && $recoveredHasConstraint) {
                 $catalogContext = $recoveredContext;
+                $recommendationAuthorized = true;
                 $arguments = [
                     'query' => (string) ($catalogContext['recommendation_query'] ?? ''),
                     'budget' => $budgetConstraint,
@@ -1341,13 +1357,17 @@ class OpenAiSalesOrchestrator
                 $deliveryRequestType = 'general_policy';
             }
         }
-        $fallbackRecommendationCalls = $usedCollection
-            ->where('name', 'recommend_products')
-            ->filter(fn (array $call): bool => data_get($call, 'result.ok') === true);
+        $fallbackRecommendationCalls = $recommendationAuthorized
+            ? $usedCollection
+                ->where('name', 'recommend_products')
+                ->filter(fn (array $call): bool => data_get($call, 'result.ok') === true)
+            : collect();
         $fallbackRecommendations = $fallbackRecommendationCalls
             ->flatMap(fn (array $call) => data_get($call, 'result.recommendations', []))
             ->filter(fn ($product): bool => is_array($product) && (int) ($product['id'] ?? 0) > 0);
-        $confirmedRecommendations = $this->confirmedAvailableRecommendations($usedCollection);
+        $confirmedRecommendations = $recommendationAuthorized
+            ? $this->confirmedAvailableRecommendations($usedCollection)
+            : collect();
         if ($confirmedRecommendations->isNotEmpty()
             && collect($data['product_ids'] ?? [])->isEmpty()
             && in_array($data['intent'] ?? null, ['recommendation', 'discovery', 'clarification'], true)) {
@@ -3154,7 +3174,11 @@ class OpenAiSalesOrchestrator
                 'knowledge_scope' => ['type' => ['string', 'null'], 'enum' => ['business', 'terms', null]],
                 'is_catalog_follow_up' => ['type' => 'boolean'],
                 'catalog_scope_action' => ['type' => 'string', 'enum' => ['none', 'continue', 'refine', 'replace']],
-                'recommendation_scope' => ['type' => 'string', 'enum' => ['none', 'constrained', 'broad']],
+                'recommendation_scope' => [
+                    'type' => 'string',
+                    'enum' => ['none', 'constrained', 'broad'],
+                    'description' => 'Use broad or constrained only when the customer asks for a recommendation, alternatives, similar options, or help choosing. Direct availability, search, listing, and other-items-by-the-same-entity requests remain none, including when the requested item is missing or sold out.',
+                ],
                 'recommendation_query' => ['type' => ['string', 'null']],
                 'recommendation_category' => ['type' => ['string', 'null']],
                 'recommendation_occasion' => ['type' => ['string', 'null']],

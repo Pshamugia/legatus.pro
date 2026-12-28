@@ -675,11 +675,13 @@ class SalesToolbox
             // Require every query group to match the complete product before
             // allowing that split evidence; a description-only coincidence
             // still cannot establish entity-family membership by itself.
-            $presented = $presented->filter(
-                fn (array $product): bool => $product['_matched_entity_groups'] === count($termGroups)
-                    || ($product['_matched_named_entity_groups'] > 0
-                        && $product['_matched_groups'] === count($termGroups)),
+            $hasExactNamedEntity = $presented->contains(
+                fn (array $product): bool => $product['_matched_named_entity_groups'] > 0,
             );
+            $presented = $presented->filter(fn (array $product): bool => $hasExactNamedEntity
+                ? $product['_matched_named_entity_groups'] > 0
+                    && $product['_matched_groups'] === count($termGroups)
+                : $product['_matched_entity_groups'] === count($termGroups));
         }
         if ($identityMatch && $termGroups !== []) {
             // Descriptive prose or a storefront search_text can mention a
@@ -2490,8 +2492,27 @@ class SalesToolbox
     {
         return collect($this->productIdentityFields($product, $allowSkuLookup))
             ->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
-            ->map(fn ($value): int => $this->textMatchedGroupCount((string) $value, $termGroups))
+            ->map(fn ($value): int => $this->exactTokenMatchedGroupCount((string) $value, $termGroups))
             ->max() ?? 0;
+    }
+
+    private function exactTokenMatchedGroupCount(string $haystack, array $termGroups): int
+    {
+        if ($termGroups === []) {
+            return 0;
+        }
+
+        $haystack = Str::lower($haystack);
+        $tokens = preg_split('/[^\p{L}\p{N}%_+\-.]+/u', $haystack, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $matchedIndexes = collect($termGroups)
+            ->keys()
+            ->filter(fn (int $index): bool => collect($termGroups[$index])
+                ->contains(fn (string $variant): bool => in_array($variant, $tokens, true)));
+
+        return $matchedIndexes
+            ->merge($this->compoundMatchedGroupIndexes($haystack, $termGroups))
+            ->unique()
+            ->count();
     }
 
     private function namedEntityIdentityMatchCount($product, array $termGroups): int
@@ -2505,7 +2526,7 @@ class SalesToolbox
             data_get($metadata, 'creator'),
             data_get($metadata, 'manufacturer'),
         ])->filter(fn ($value): bool => is_scalar($value) && trim((string) $value) !== '')
-            ->map(fn ($value): int => $this->textMatchedGroupCount((string) $value, $termGroups))
+            ->map(fn ($value): int => $this->exactTokenMatchedGroupCount((string) $value, $termGroups))
             ->max() ?? 0;
     }
 
