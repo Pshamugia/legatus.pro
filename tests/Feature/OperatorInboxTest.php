@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Agent;
+use App\Models\PlatformHealthIncident;
 use App\Models\User;
 use App\Services\ConversationEngine;
 use App\Services\SalesAgentService;
@@ -22,6 +23,34 @@ class OperatorInboxTest extends TestCase
         $c->messages()->create(['role' => 'customer', 'content' => 'Can I get a discount?']);
 
         return $c;
+    }
+
+    public function test_openai_credit_action_is_visible_in_inbox_only_to_the_super_admin(): void
+    {
+        $conversation = $this->conversation();
+        $admin = User::factory()->create(['email' => 'pshamugia@gmail.com']);
+        $admin->organizations()->attach($conversation->agent->organization_id, ['role' => 'owner']);
+        PlatformHealthIncident::create([
+            'incident_key' => 'openai.credit_exhausted',
+            'category' => 'openai_credit',
+            'severity' => 'critical',
+            'status' => 'open',
+            'title' => 'OpenAI API credit is exhausted',
+            'occurrences' => 1,
+            'first_detected_at' => now(),
+            'last_detected_at' => now(),
+        ]);
+
+        $this->actingAs($admin)->get(route('inbox.index', ['conversation' => $conversation->id]))
+            ->assertOk()
+            ->assertSee('Add OpenAI credits')
+            ->assertSee(config('legatus.openai_billing_url'), false);
+
+        $regular = User::factory()->create(['email' => 'owner@example.com']);
+        $regular->organizations()->attach($conversation->agent->organization_id, ['role' => 'owner']);
+        $this->actingAs($regular)->get(route('inbox.index', ['conversation' => $conversation->id]))
+            ->assertOk()
+            ->assertDontSee('Add OpenAI credits');
     }
 
     public function test_operator_reply_automatically_returns_the_conversation_to_ai(): void

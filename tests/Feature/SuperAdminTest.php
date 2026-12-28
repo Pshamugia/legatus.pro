@@ -81,6 +81,29 @@ class SuperAdminTest extends TestCase
         $this->actingAs($regular)->get(route('super-admin.index'))->assertForbidden();
     }
 
+    public function test_openai_credit_incident_has_a_direct_billing_action_and_cost_is_labeled_as_an_estimate(): void
+    {
+        $admin = User::factory()->create(['email' => 'pshamugia@gmail.com']);
+        PlatformHealthIncident::create([
+            'incident_key' => 'openai.credit_exhausted',
+            'category' => 'openai_credit',
+            'severity' => 'critical',
+            'status' => 'open',
+            'title' => 'OpenAI API credit is exhausted',
+            'summary' => 'The paying API organization needs credits.',
+            'occurrences' => 1,
+            'first_detected_at' => now(),
+            'last_detected_at' => now(),
+        ]);
+
+        $this->actingAs($admin)->get(route('super-admin.index'))
+            ->assertOk()
+            ->assertSee('Add OpenAI credits')
+            ->assertSee(config('legatus.openai_billing_url'), false)
+            ->assertSee('not a package or credit balance')
+            ->assertSee('internal alert threshold');
+    }
+
     public function test_super_admin_sees_business_owner_package_and_subscription_dates(): void
     {
         config([

@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Conversation;
+use App\Models\PlatformHealthIncident;
 use App\Services\ChannelMessageDispatcher;
 use App\Services\TenantContext;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class InboxController extends Controller
 {
@@ -28,8 +30,16 @@ class InboxController extends Controller
         }
         $conversations = $query->get();
         $selected = $request->filled('conversation') ? $conversations->firstWhere('id', (int) $request->conversation) : $conversations->first();
+        $openAiCreditIncident = $request->user()?->isSuperAdmin() && Schema::hasTable('platform_health_incidents')
+            ? PlatformHealthIncident::query()
+                ->where('incident_key', 'openai.credit_exhausted')
+                ->where('status', 'open')
+                ->first()
+            : null;
 
-        return view('inbox', compact('agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount'));
+        return view('inbox', compact(
+            'agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount', 'openAiCreditIncident',
+        ));
     }
 
     public function takeOver(Conversation $conversation, TenantContext $tenant)
