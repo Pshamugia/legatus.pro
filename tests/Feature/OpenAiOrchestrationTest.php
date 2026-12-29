@@ -4819,10 +4819,60 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertStringNotContainsString($wrongProduct->name, $response->json('text'));
         $run = AgentRun::where('agent_id', $agent->id)->latest('id')->firstOrFail();
         $searchCall = collect($run->tools_used)->firstWhere('name', 'search_products');
-        $this->assertSame('Lenin State and Revolution', data_get($searchCall, 'arguments.query'));
+        $this->assertSame('State and Revolution', data_get($searchCall, 'arguments.query'));
         $this->assertTrue(data_get($searchCall, 'arguments._preserve_exact_identity'));
         $this->assertSame('State and Revolution', data_get($searchCall, 'arguments._required_name_identity'));
         $this->assertSame([], data_get($searchCall, 'result.unavailable_products'));
+    }
+
+    public function test_quoted_missing_title_never_recovers_a_different_catalog_title_from_shared_words(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->update(['settings' => array_replace($agent->settings ?? [], [
+            'catalog_search_url' => 'https://shop.example/search?q={query}',
+        ])]);
+        $agent->products()->update(['is_active' => false]);
+        $wrong = $agent->products()->create([
+            'name' => 'ვარდის სახელი', 'search_text' => 'ვარდის სახელი უმბერტო ეკო',
+            'metadata' => ['author' => 'უმბერტო ეკო'],
+            'price' => 27, 'stock' => 2, 'is_active' => true,
+        ]);
+        config(['services.openai.key' => 'test-key', 'legatus.semantic_orchestration_enabled' => true]);
+
+        Http::fake(function ($request) use ($wrong) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (($request->data()['text']['format']['name'] ?? null) === 'catalog_follow_up') {
+                return Http::response($this->catalogContextResponse([
+                    'is_catalog_follow_up' => true, 'catalog_scope_action' => 'replace',
+                    'resolved_query' => 'ვარდის', 'resolved_queries' => ['ვარდის'],
+                    'catalog_match_scope' => 'exact_identity',
+                ], 'shortened-title'));
+            }
+            if (str_ends_with($request->url(), '/responses')) {
+                return Http::response(['id' => 'wrong-title-answer', 'output' => [[
+                    'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                        'text' => $wrong->name, 'intent' => 'discovery', 'confidence' => 1,
+                        'handoff' => false, 'escalation_reason' => null,
+                        'product_ids' => [$wrong->id], 'sources' => [], 'factual_claims' => [],
+                    ], JSON_UNESCAPED_UNICODE)]],
+                ]], 'usage' => []]);
+            }
+            return Http::response('<html><body>No matching products</body></html>');
+        });
+
+        $response = $this->postJson("/demo/{$agent->slug}/message", [
+            'message' => 'ვეძებ თამაზ ჭილაძის წიგნს სახელწოდებით „ვარდის ფურცლობის ნიშანი“ ხომ არ გაქვთ?',
+        ])->assertOk();
+
+        $this->assertSame([], $response->json('products'));
+        $this->assertStringNotContainsString($wrong->name, $response->json('text'));
+        $run = AgentRun::where('agent_id', $agent->id)->latest('id')->firstOrFail();
+        $searches = collect($run->tools_used)->where('name', 'search_products');
+        $this->assertSame('ვარდის ფურცლობის ნიშანი', data_get($searches->first(), 'arguments.query'));
+        $this->assertFalse($searches->contains(fn ($call): bool => data_get($call, 'arguments._grounded_name_recovery') === true));
     }
 
     public function test_a_verified_available_product_is_never_hidden_by_a_generic_model_answer(): void

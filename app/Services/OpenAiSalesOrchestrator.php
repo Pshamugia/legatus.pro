@@ -185,10 +185,7 @@ class OpenAiSalesOrchestrator
             // product title/name. Preserve that identity even when a model
             // tries to broaden an empty exact lookup to a thematically similar
             // catalogue item.
-            $resolvedIdentity = trim((string) ($catalogContext['resolved_query'] ?? ''));
-            if ($resolvedIdentity === '') {
-                $resolvedIdentity = $explicitNameIdentity;
-            }
+            $resolvedIdentity = $explicitNameIdentity;
             $catalogContext['resolved_query'] = $resolvedIdentity;
             $catalogContext['resolved_queries'] = [$resolvedIdentity];
             $catalogContext['catalog_match_scope'] = 'exact_identity';
@@ -439,7 +436,8 @@ class OpenAiSalesOrchestrator
                         ]];
                     }
                 }
-                if ($matchScope === 'exact_identity'
+                if ($explicitNameIdentity === null
+                    && $matchScope === 'exact_identity'
                     && ($result['products'] ?? []) === []
                     && ($result['unavailable_products'] ?? []) === []) {
                     $groundedCatalogName = $this->groundedCatalogNameInCurrentTurn($agent, $message);
@@ -1000,9 +998,7 @@ class OpenAiSalesOrchestrator
                     }
                 }
                 if ($toolName === 'search_products' && $explicitNameIdentity !== null) {
-                    if (blank($args['query'] ?? null)) {
-                        $args['query'] = $explicitNameIdentity;
-                    }
+                    $args['query'] = $explicitNameIdentity;
                     $args['_identity_match'] = true;
                     $args['_entity_family_match'] = false;
                     $args['match_scope'] = 'exact_identity';
@@ -1110,7 +1106,8 @@ class OpenAiSalesOrchestrator
                     $exactIdentitySearch = ($args['_identity_match'] ?? false) === true
                         || ($args['match_scope'] ?? null) === 'exact_identity'
                         || $explicitNameIdentity !== null;
-                    if ($exactIdentitySearch
+                    if ($explicitNameIdentity === null
+                        && $exactIdentitySearch
                         && ($result['ok'] ?? false) === true
                         && ($result['products'] ?? []) === []
                         && ($result['unavailable_products'] ?? []) === []) {
