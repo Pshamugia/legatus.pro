@@ -227,6 +227,14 @@ class GuardrailsAndOutcomesTest extends TestCase
                 'product_ids' => [],
                 'sources' => [],
                 'factual_claims' => [],
+            ])]]]], 'usage' => []])
+            ->push(['id' => 'missing-stock-identity', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                'needs_product_identity' => true,
+                'is_catalog_follow_up' => false,
+                'recommendation_scope' => 'none',
+                'resolved_query' => null,
+                'resolved_queries' => [],
+                'referenced_product_id' => null,
             ])]]]], 'usage' => []]);
 
         $response = $this->postJson("/demo/{$agent->slug}/message", [

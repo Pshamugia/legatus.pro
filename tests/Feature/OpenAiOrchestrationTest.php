@@ -2963,7 +2963,9 @@ class OpenAiOrchestrationTest extends TestCase
             app(OpenAiSalesOrchestrator::class),
             'მარაგი ამოიწურა, სად ვიშოვი?',
             ['intent' => 'stock'],
-            collect(),
+            collect([['name' => 'resolve_catalog_context', 'result' => [
+                'ok' => true, 'needs_product_identity' => true,
+            ]]]),
         );
 
         $this->assertSame('clarification', $result['intent']);
@@ -2984,6 +2986,20 @@ class OpenAiOrchestrationTest extends TestCase
         );
 
         $this->assertNull($resolved);
+    }
+
+    public function test_omitted_catalog_tool_does_not_prove_product_identity_is_missing(): void
+    {
+        $clarification = new \ReflectionMethod(OpenAiSalesOrchestrator::class, 'missingProductIdentityClarification');
+        foreach ([collect(), collect([['name' => 'search_knowledge', 'result' => ['ok' => true]]]),
+            collect([['name' => 'resolve_catalog_context', 'result' => ['ok' => false, 'needs_product_identity' => true]]])] as $trace) {
+            $this->assertNull($clarification->invoke(
+                app(OpenAiSalesOrchestrator::class),
+                'Do you have the Acme Trail 42 shoes in stock?',
+                ['intent' => 'stock'],
+                $trace,
+            ));
+        }
     }
 
     public function test_a_fallback_model_preserves_verified_product_recommendations_after_luna_continuation_fails(): void
@@ -4791,6 +4807,58 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertSame([$product->id], collect($reply['products'])->pluck('id')->all());
         $this->assertContains('search_products', $reply['tools_used']);
         $this->assertNotContains('recommend_products', $reply['tools_used']);
+    }
+
+    #[DataProvider('omittedStockLookupResults')]
+    public function test_stock_draft_without_catalog_tool_recovers_named_product_instead_of_asking_its_name(bool $exists): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $product = $agent->customerProducts()->where('is_active', true)->firstOrFail();
+        if (! $exists) {
+            $agent->products()->update(['is_active' => false]);
+        }
+        $conversation = $agent->conversations()->create(['visitor_id' => 'omitted-stock-tool', 'status' => 'ai', 'channel' => 'widget']);
+        config(['services.openai.key' => 'test-key', 'services.openai.hybrid_enabled' => false]);
+        $draftIssued = false;
+        Http::fake(function ($request) use ($product, &$draftIssued) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                if (! $draftIssued) {
+                    return Http::response($this->catalogContextResponse([], 'initially-missed-stock-context'));
+                }
+                return Http::response($this->catalogContextResponse([
+                    'is_catalog_follow_up' => true, 'resolved_query' => $product->name,
+                    'resolved_queries' => [$product->name], 'catalog_scope_action' => 'replace',
+                ], 'recovered-stock-context'));
+            }
+            $draftIssued = true;
+            return Http::response(['id' => 'omitted-stock-draft', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'Which product would you like me to check?', 'intent' => 'stock',
+                    'confidence' => 1, 'handoff' => false, 'escalation_reason' => null,
+                    'product_ids' => [], 'sources' => [], 'factual_claims' => [],
+                ])]],
+            ]]]);
+        });
+        $reply = app(SalesAgentService::class)->reply($agent, "Do you have {$product->name} in stock?", $conversation);
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $this->assertTrue(collect($run->tools_used)->contains(
+            fn (array $call): bool => ($call['name'] ?? null) === 'resolve_catalog_context'
+                && data_get($call, 'result.recovered_after_omitted_tool') === true,
+        ), json_encode($run->tools_used));
+        $this->assertContains('search_products', $reply['tools_used']);
+        $this->assertNotContains('clarify_product_identity', $reply['tools_used']);
+        $this->assertStringNotContainsString('Which product', $reply['text']);
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame($exists ? [$product->id] : [], collect($reply['products'])->pluck('id')->all());
+    }
+
+    public static function omittedStockLookupResults(): array
+    {
+        return ['found' => [true], 'verified empty' => [false]];
     }
 
     public function test_a_direct_exact_request_cannot_turn_an_unrelated_catalog_item_into_an_unsolicited_offer(): void

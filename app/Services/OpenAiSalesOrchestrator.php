@@ -302,8 +302,8 @@ class OpenAiSalesOrchestrator
 
             return [
                 'text' => $this->usesGeorgianForShortTurn($conversation, $message)
-                    ? 'რისი შეძენა გსურთ?'
-                    : 'What would you like to purchase?',
+                    ? 'რომელი პროდუქტი ან მომსახურება გაინტერესებთ?'
+                    : 'Which product or service are you interested in?',
                 'intent' => 'clarification', 'confidence' => 1, 'handoff' => false,
                 'escalation_reason' => null, 'products' => collect(), 'sources' => [],
                 'tools_used' => collect($used)->pluck('name')->unique()->values()->all(),
@@ -1312,6 +1312,67 @@ class OpenAiSalesOrchestrator
                 $inputTokens, $outputTokens, $modelUsage, 'final_existing_order_boundary', $used,
             );
         }
+        // An omitted tool is not evidence that the customer omitted the product.
+        // Recover the meaning from the full conversation before deciding whether
+        // a stock/price answer can be given or a clarification is necessary.
+        if (in_array($data['intent'] ?? null, ['stock', 'price'], true)
+            && collect($used)->whereIn('name', ['search_products', 'check_stock'])->isEmpty()) {
+            $recoveredContext = $this->resolveCatalogFollowUp(
+                $agent, $conversation, $message, $primaryModel, $deadline,
+                $inputTokens, $outputTokens, $modelUsage, true,
+            );
+            if (is_array($recoveredContext)) {
+                $recoveredContext = $this->mergeActiveCatalogScope($conversation, $recoveredContext);
+                $recoveredContext = $this->enforceExactCatalogRequestBoundary($agent, $message, $recoveredContext);
+                $used[] = ['name' => 'resolve_catalog_context', 'arguments' => [],
+                    'result' => array_merge($recoveredContext, ['ok' => true, 'recovered_after_omitted_tool' => true])];
+                if (($recoveredContext['is_catalog_follow_up'] ?? false) === true
+                    && ($recoveredContext['recommendation_scope'] ?? 'none') === 'none') {
+                    $catalogContext = $recoveredContext;
+                    $queries = collect($recoveredContext['resolved_queries'] ?? [])
+                        ->prepend($recoveredContext['resolved_query'] ?? null)
+                        ->filter(fn ($query): bool => is_string($query) && trim($query) !== '')
+                        ->unique()->take(10);
+                    foreach ($queries as $query) {
+                        $scope = $recoveredContext['catalog_match_scope'] ?? 'exact_identity';
+                        $arguments = [
+                            'query' => $query,
+                            'category' => $recoveredContext['resolved_category'] ?? null,
+                            'language' => $recoveredContext['product_language'] ?? null,
+                            'max_price' => is_numeric(data_get($conversation->context, 'active_catalog_scope.max_price'))
+                                ? (float) data_get($conversation->context, 'active_catalog_scope.max_price') : null,
+                            'exclude_product_ids' => collect($recoveredContext['exclude_product_ids'] ?? [])
+                                ->map(fn ($id): int => (int) $id)->intersect($this->activeCatalogProductIds($conversation))->values()->all(),
+                            'match_scope' => $scope,
+                            '_identity_match' => $scope === 'exact_identity',
+                            '_entity_family_match' => $scope === 'entity_family',
+                            '_return_all_matches' => (bool) ($recoveredContext['expects_complete_set'] ?? false),
+                            '_preserve_exact_identity' => $explicitNameIdentity !== null,
+                            '_required_name_identity' => $explicitNameIdentity,
+                            '_required_catalog_terms' => $requiredCatalogTerms->all(),
+                        ];
+                        $result = $this->tools->execute('search_products', $arguments, $agent, $conversation);
+                        $used[] = ['name' => 'search_products', 'arguments' => $arguments, 'result' => $result];
+                        if (($result['ok'] ?? false) === true) {
+                            foreach (collect($result['products'] ?? [])->concat($result['unavailable_products'] ?? [])->unique('id')->take(5) as $product) {
+                                $stockArguments = ['product_id' => (int) $product['id'], 'quantity' => 1];
+                                $used[] = ['name' => 'check_stock', 'arguments' => $stockArguments,
+                                    'result' => $this->tools->execute('check_stock', $stockArguments, $agent, $conversation)];
+                            }
+                        }
+                    }
+                    if ($queries->isEmpty() && is_numeric($recoveredContext['referenced_product_id'] ?? null)) {
+                        $arguments = ['product_id' => (int) $recoveredContext['referenced_product_id'], 'quantity' => 1];
+                        $used[] = ['name' => 'check_stock', 'arguments' => $arguments,
+                            'result' => $this->tools->execute('check_stock', $arguments, $agent, $conversation)];
+                    }
+                    $recoveredReply = $this->verifiedCatalogFallbackReply($agent, $message, collect($used));
+                    if ($recoveredReply !== null) {
+                        $data = $recoveredReply;
+                    }
+                }
+            }
+        }
         if ($catalogContext === null
             && in_array($data['intent'] ?? null, ['recommendation', 'discovery'], true)
             && collect($data['product_ids'] ?? [])->isEmpty()
@@ -1941,7 +2002,12 @@ class OpenAiSalesOrchestrator
             // "could not verify" response.
             $verifiedCatalogFallback = $this->verifiedCatalogFallbackReply($agent, $message, $usedCollection);
             if ($verifiedCatalogFallback !== null) {
-                $naturalText = $this->naturalizeVerifiedCatalogReply(
+                $recoveredOmittedLookup = $usedCollection->where('name', 'resolve_catalog_context')->contains(
+                    fn (array $call): bool => data_get($call, 'result.recovered_after_omitted_tool') === true,
+                );
+                // Do not let the same failed draft turn recovered evidence back
+                // into a request for an identity the customer already supplied.
+                $naturalText = $recoveredOmittedLookup ? null : $this->naturalizeVerifiedCatalogReply(
                     $agent,
                     $conversation,
                     $message,
@@ -2930,7 +2996,11 @@ class OpenAiSalesOrchestrator
             fn (array $call): bool => filled(data_get($call, 'result.resolved_query'))
                 || is_numeric(data_get($call, 'result.referenced_product_id')),
         );
-        if ($resolvedIdentity) {
+        $missingIdentityConfirmed = $used->where('name', 'resolve_catalog_context')->contains(
+            fn (array $call): bool => data_get($call, 'result.ok') === true
+                && data_get($call, 'result.needs_product_identity') === true,
+        );
+        if ($resolvedIdentity || ! $missingIdentityConfirmed) {
             return null;
         }
 
@@ -3207,7 +3277,7 @@ class OpenAiSalesOrchestrator
             'properties' => [
                 'needs_product_identity' => [
                     'type' => 'boolean',
-                    'description' => 'True only when the customer expresses a new purchase/booking intention but has not identified what they want, and the complete dialogue supplies no uniquely referenced item. A generic merchandise noun alone in a buying intention is not a request to browse inventory. Ask what they want before searching. False for a named item, creator, brand, a request to browse a category, an explicit recommendation request, buying instructions, delivery/policy questions, an existing order, or a purchase of an item identifiable from previous turns. Never discard a product already identified in the conversation.',
+                    'description' => 'True only when the customer expresses a new purchase/booking intention or asks about stock/price but has not identified the item, and the complete dialogue supplies no uniquely referenced item. A generic merchandise noun alone in a buying intention is not a request to browse inventory. Ask what they want before searching. False for a named item, creator, brand, a request to browse a category, an explicit recommendation request, buying instructions, delivery/policy questions, an existing order, or an item identifiable from previous turns. Missing or failed tools never prove that the customer omitted the identity. Never discard a product already identified in the conversation.',
                 ],
                 'is_existing_order_request' => [
                     'type' => 'boolean',
