@@ -94,7 +94,10 @@
             </div>
             <aside class="installation-callout">
                 <div><span class="installation-code" aria-hidden="true">&lt;/&gt;</span><div><h3>{{ __('landing.communication.script_title') }}</h3><p>{{ __('landing.communication.script_body') }}</p></div></div>
-                <ul aria-label="{{ __('landing.communication.channels') }}"><li>Website</li><li>Messenger</li><li>Instagram</li><li>WhatsApp</li></ul>
+                <ul aria-label="{{ __('landing.communication.channels') }}"><li>Website</li><li>Messenger</li><li>Instagram</li><li>WhatsApp</li><li>Gmail</li></ul>
+            </aside>
+            <aside class="comment-reply-callout" id="gmail-channel">
+                <div class="comment-reply-copy"><span class="comment-reply-icon" aria-hidden="true">@</span><div><h3>{{ __('landing.communication.gmail_title') }}</h3><p>{{ __('landing.communication.gmail_body') }}</p></div></div>
             </aside>
             <aside class="comment-reply-callout">
                 <div class="comment-reply-copy"><span class="comment-reply-icon" aria-hidden="true">↩</span><div><h3>{{ __('landing.communication.comments_title') }}</h3><p>{{ __('landing.communication.comments_body') }}</p></div></div>
