@@ -4,6 +4,14 @@ namespace App\Services;
 
 class MetaWebhookNormalizer
 {
+    public static function isSticker(array $attachment): bool
+    {
+        return ($attachment['type'] ?? null) === 'sticker'
+            || filled($attachment['sticker_id'] ?? null)
+            || filled(data_get($attachment, 'payload.sticker_id'))
+            || data_get($attachment, 'image_data.render_as_sticker') === true;
+    }
+
     /**
      * Convert both Messenger and Instagram webhook shapes into a small,
      * channel-neutral event contract. The original webhook is intentionally
@@ -207,8 +215,10 @@ class MetaWebhookNormalizer
             $text = isset($message['text']) ? trim((string) $message['text']) : null;
             $attachments = collect((array) ($message['attachments'] ?? []))
                 ->map(fn ($attachment): array => [
-                    'type' => (string) ($attachment['type'] ?? 'file'),
-                    'url' => is_string(data_get($attachment, 'payload.url'))
+                    'type' => self::isSticker((array) $attachment) || filled($message['sticker_id'] ?? null)
+                        ? 'sticker' : (string) ($attachment['type'] ?? 'file'),
+                    'url' => ! self::isSticker((array) $attachment) && blank($message['sticker_id'] ?? null)
+                        && is_string(data_get($attachment, 'payload.url'))
                         ? data_get($attachment, 'payload.url')
                         : null,
                 ])
@@ -224,11 +234,17 @@ class MetaWebhookNormalizer
             if ($hasImage) {
                 $type = 'attachment';
                 $text = ($text === null || $text === '') ? '[Customer sent an image.]' : $text;
-            } elseif (($text === null || $text === '') && $attachments !== []) {
+            } elseif (($text === null || $text === '') && ($attachments !== [] || filled($message['sticker_id'] ?? null))) {
                 $type = 'attachment';
                 $labels = collect($attachments)->pluck('type')->unique()->implode(', ');
                 $text = "[Customer sent an attachment: {$labels}]";
                 $requiresHuman = true;
+                if (filled($message['sticker_id'] ?? null)
+                    || collect($attachments)->every(fn (array $attachment): bool => $attachment['type'] === 'sticker')) {
+                    $text = '[Customer sent a sticker.]';
+                    $requiresHuman = false;
+                    $suppressReply = true;
+                }
             }
         } elseif (isset($event['postback'])) {
             $type = 'postback';

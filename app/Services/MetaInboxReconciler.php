@@ -82,6 +82,9 @@ class MetaInboxReconciler
                 $isUnsupported = ($message['is_unsupported'] ?? false) === true;
                 $attachments = collect((array) data_get($message, 'attachments.data', []))
                     ->map(function ($attachment): array {
+                        if (MetaWebhookNormalizer::isSticker((array) $attachment)) {
+                            return ['type' => 'sticker'];
+                        }
                         $mimeType = strtolower(trim((string) data_get($attachment, 'mime_type', '')));
                         $type = str_starts_with($mimeType, 'image/') || filled(data_get($attachment, 'image_data'))
                             ? 'image'
@@ -98,6 +101,10 @@ class MetaInboxReconciler
                     ->values()
                     ->all();
                 $hasAttachment = $attachments !== [];
+                $stickerOnly = $text === '' && $hasAttachment
+                    && collect($attachments)->every(fn (array $attachment): bool => $attachment['type'] === 'sticker');
+                $hasImage = collect($attachments)->contains(fn (array $attachment): bool => $attachment['type'] === 'image');
+                $hasCustomerText = $text !== '';
                 if (! $createdAt || $createdAt->lte($cursor) || $messageId === '' || $senderId === '') {
                     continue;
                 }
@@ -155,9 +162,8 @@ class MetaInboxReconciler
                     continue;
                 }
                 if ($text === '') {
-                    $text = collect($attachments)->contains(fn (array $attachment): bool => $attachment['type'] === 'image')
-                        ? '[Customer sent an image.]'
-                        : '[Customer sent an attachment.]';
+                    $text = $stickerOnly ? '[Customer sent a sticker.]'
+                        : ($hasImage ? '[Customer sent an image.]' : '[Customer sent an attachment.]');
                 }
 
                 $record = ChannelMessage::query()->firstOrCreate(
@@ -169,12 +175,13 @@ class MetaInboxReconciler
                     [
                         'provider_sender_id' => $senderId,
                         'provider_recipient_id' => $connection->external_account_id,
-                        'message_type' => $hasAttachment ? 'attachment' : 'text',
+                        'message_type' => $hasAttachment && ($hasImage || ! $hasCustomerText) ? 'attachment' : 'text',
                         'status' => 'received',
                         'payload' => [
                             'text' => mb_substr($text, 0, 4000),
                             'attachments' => $attachments,
                             'requires_human' => false,
+                            'suppress_reply' => $stickerOnly,
                             'provider_timestamp' => $createdAt->toIso8601String(),
                             'reconciled_from_graph' => true,
                         ],

@@ -1829,6 +1829,12 @@ class OpenAiOrchestrationTest extends TestCase
                 return Http::response(['results' => [['flagged' => false]]]);
             }
             if (str_ends_with($request->url(), '/responses')) {
+                if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                    return Http::response($this->catalogContextResponse([
+                        'recommendation_scope' => 'constrained',
+                        'recommendation_query' => 'summer detective',
+                    ], 'summer-recommendation-context'));
+                }
                 $responseCall++;
                 if ($responseCall === 1) {
                     return Http::response(['id' => 'catalog-boundary-tool', 'output' => [[
@@ -1861,7 +1867,8 @@ class OpenAiOrchestrationTest extends TestCase
 
         $this->assertSame('I could not verify a matching summer detective title in this catalog. Would you prefer a different setting or a broader mystery selection?', $reply['text']);
         $this->assertSame([], $reply['products']->all());
-        $this->assertSame(['recommend_products'], $reply['tools_used']);
+        $this->assertContains('recommend_products', $reply['tools_used']);
+        $this->assertContains('resolve_catalog_context', $reply['tools_used']);
     }
 
     public function test_verified_catalog_typo_suggestion_cannot_be_ignored_by_the_model(): void
@@ -1886,8 +1893,8 @@ class OpenAiOrchestrationTest extends TestCase
                 $responseCall++;
                 if ($responseCall === 1) {
                     return Http::response(['id' => 'typo-tool', 'output' => [[
-                        'type' => 'function_call', 'name' => 'recommend_products', 'call_id' => 'typo-call',
-                        'arguments' => json_encode(['query' => 'ვეფხვისტყაოსანი', 'budget' => null, 'category' => null, 'mood' => null, 'occasion' => null, 'limit' => 3]),
+                        'type' => 'function_call', 'name' => 'search_products', 'call_id' => 'typo-call',
+                        'arguments' => json_encode(['query' => 'ვეფხვისტყაოსანი', 'category' => null, 'max_price' => null]),
                     ]], 'usage' => []]);
                 }
 
@@ -2872,7 +2879,9 @@ class OpenAiOrchestrationTest extends TestCase
                 return Http::response(['results' => [['flagged' => false]]]);
             }
             if (($request->data()['text']['format']['name'] ?? null) === 'catalog_follow_up') {
-                return Http::response($this->catalogContextResponse([], 'adventure-context'));
+                return Http::response($this->catalogContextResponse([
+                    'recommendation_scope' => 'constrained', 'recommendation_query' => 'Adventure',
+                ], 'adventure-context'));
             }
             if (! str_ends_with($request->url(), '/responses')) {
                 return Http::response('<html><body>No results</body></html>');
@@ -4663,6 +4672,125 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertStringContainsString('48.00 ₾', $response->json('text'));
         $this->assertStringNotContainsString('ვერ მოვიძიე', $response->json('text'));
         $this->assertStringNotContainsString($unrelated->name, $response->json('text'));
+    }
+
+    #[DataProvider('unconfirmedRecommendationContexts')]
+    public function test_a_public_purchase_comment_does_not_authorize_recommendations_when_resolution_is_missing(bool $initialResolution, bool $failedResolution): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $product = $agent->customerProducts()->where('is_active', true)->firstOrFail();
+        if ($initialResolution) {
+            $agent->update(['settings' => array_replace($agent->settings ?? [], [
+                'catalog_search_url' => 'https://shop.example/search?q={query}',
+            ])]);
+        }
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'comment-no-recommendation-consent', 'status' => 'ai',
+            'channel' => 'facebook_comment', 'context' => ['reply_mode' => 'public_comment'],
+        ]);
+        config(['services.openai.key' => 'test-key', 'services.openai.hybrid_enabled' => false]);
+        $ordinaryResponses = 0;
+        Http::fake(function ($request) use (&$ordinaryResponses, $product, $failedResolution) {
+            if (! str_contains($request->url(), 'api.openai.com')) {
+                return Http::response('<html><body>No matching products</body></html>');
+            }
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'social_turn_gate') {
+                return Http::response(['output' => [['content' => [['type' => 'output_text', 'text' => '{"silent":false}']]]]]);
+            }
+            if (($request->data()['text']['format']['name'] ?? null) === 'catalog_follow_up') {
+                if ($failedResolution) {
+                    return Http::response(['id' => 'invalid-context', 'output' => []]);
+                }
+                // Missing/contradictory semantic classification must fail closed,
+                // not give the generative model permission to choose substitutes.
+                return Http::response($this->catalogContextResponse([
+                    'is_catalog_follow_up' => false, 'recommendation_scope' => 'none',
+                ], 'no-recommendation-consent'));
+            }
+            if (++$ordinaryResponses === 1) {
+                return Http::response(['id' => 'unrequested-tool', 'output' => [[
+                    'type' => 'function_call', 'name' => 'recommend_products', 'call_id' => 'recommend-other',
+                    'arguments' => json_encode(['query' => $product->name, 'limit' => 3]),
+                ]]]);
+            }
+
+            return Http::response(['id' => 'unsolicited-final', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => "I could not find your requested item. Instead I can offer {$product->name}.",
+                    'intent' => 'recommendation', 'confidence' => 1, 'handoff' => false,
+                    'escalation_reason' => null, 'product_ids' => [$product->id],
+                    'sources' => [], 'factual_claims' => [],
+                ])]],
+            ]]]);
+        });
+
+        $result = app(ConversationEngine::class)->handle(
+            $agent, 'I want to buy Gregory the Theologian Sixteen Festal Orations.',
+            'facebook_comment', $conversation->visitor_id, 'purchase-comment-without-consent',
+        );
+
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $names = collect($run->tools_used)->pluck('name')->all();
+        $this->assertContains('recommendation_boundary', $names);
+        $this->assertNotContains('recommend_products', $names);
+        $this->assertEmpty($result['products'] ?? []);
+        $this->assertStringNotContainsString($product->name, (string) ($result['text'] ?? ''));
+        $this->assertSame(0, $conversation->messages()->where('role', 'assistant')->count());
+    }
+
+    public static function unconfirmedRecommendationContexts(): array
+    {
+        return [
+            'initial classification is not consent' => [true, false],
+            'omitted initial classification is not consent' => [false, false],
+            'failed classification is not consent' => [false, true],
+        ];
+    }
+
+    public function test_late_direct_lookup_resolution_searches_the_requested_item_instead_of_recommending(): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $product = $agent->customerProducts()->where('is_active', true)->firstOrFail();
+        $conversation = $agent->conversations()->create(['visitor_id' => 'late-direct', 'status' => 'ai', 'channel' => 'widget']);
+        config(['services.openai.key' => 'test-key', 'services.openai.hybrid_enabled' => false]);
+        $calls = 0;
+        Http::fake(function ($request) use (&$calls, $product) {
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                return Http::response($this->catalogContextResponse([
+                    'is_catalog_follow_up' => true, 'resolved_query' => $product->name,
+                    'resolved_queries' => [$product->name], 'catalog_scope_action' => 'replace',
+                ], 'late-direct-resolution'));
+            }
+            if (++$calls === 1) {
+                return Http::response(['id' => 'wrong-tool', 'output' => [[
+                    'type' => 'function_call', 'name' => 'recommend_products', 'call_id' => 'wrong-tool-call',
+                    'arguments' => json_encode(['query' => '', 'limit' => 3]),
+                ]]]);
+            }
+
+            return Http::response(['id' => 'direct-final', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => "I found {$product->name} in the catalog.", 'intent' => 'discovery',
+                    'confidence' => 1, 'handoff' => false, 'escalation_reason' => null,
+                    'product_ids' => [$product->id], 'sources' => [], 'factual_claims' => [],
+                ])]],
+            ]]]);
+        });
+
+        $reply = app(SalesAgentService::class)->reply($agent, "I want to buy {$product->name}.", $conversation);
+
+        $this->assertFalse($reply['handoff']);
+        $this->assertSame([$product->id], collect($reply['products'])->pluck('id')->all());
+        $this->assertContains('search_products', $reply['tools_used']);
+        $this->assertNotContains('recommend_products', $reply['tools_used']);
     }
 
     public function test_a_direct_exact_request_cannot_turn_an_unrelated_catalog_item_into_an_unsolicited_offer(): void

@@ -430,6 +430,11 @@ class GuardrailsAndOutcomesTest extends TestCase
         Http::fakeSequence()
             ->push(['results' => [['flagged' => false]]])
             ->push(['id' => 'recommend-tool', 'output' => [['type' => 'function_call', 'name' => 'recommend_products', 'call_id' => 'recommend-call', 'arguments' => json_encode(['query' => 'Verified Product', 'budget' => 150, 'category' => null, 'mood' => null, 'occasion' => null, 'limit' => 3])]]])
+            ->push(['id' => 'recommend-consent', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                'is_catalog_follow_up' => false, 'recommendation_scope' => 'broad',
+                'resolved_query' => null, 'resolved_queries' => [], 'catalog_match_scope' => 'category',
+                'exclude_product_ids' => [], 'expects_complete_set' => false,
+            ])]]]]])
             ->push(['id' => 'recommend-final', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode(['text' => "Choose {$unverified->name}.", 'intent' => 'recommendation', 'confidence' => .99, 'handoff' => false, 'escalation_reason' => null, 'product_ids' => [$unverified->id], 'sources' => []])]]]], 'usage' => []]);
 
         $response = $this->postJson("/demo/{$agent->slug}/message", ['message' => 'Recommend something safe.'])

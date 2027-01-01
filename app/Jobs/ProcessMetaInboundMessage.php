@@ -130,7 +130,7 @@ class ProcessMetaInboundMessage implements ShouldBeUnique, ShouldQueue
         }
 
         if ((bool) data_get($record->payload, 'suppress_reply', false)) {
-            $reason = 'Passive Meta story mention does not require an automated reply.';
+            $reason = 'Passive Meta attachment does not require an automated reply.';
             $preserved = $this->preserveWithoutPausingAi(
                 $record,
                 $reason,

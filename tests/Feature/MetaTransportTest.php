@@ -33,6 +33,117 @@ class MetaTransportTest extends TestCase
 {
     use RefreshDatabase;
 
+    #[DataProvider('stickerMessages')]
+    public function test_sticker_is_preserved_without_vision_reply_or_handoff(array $message): void
+    {
+        Queue::fake();
+        Http::fake();
+        $this->mock(CustomerImageCatalogMatcher::class)->shouldNotReceive('match');
+        $connection = $this->connection('facebook', 'page-sticker');
+        $body = json_encode(['object' => 'page', 'entry' => [[
+            'id' => 'page-sticker', 'messaging' => [[
+                'sender' => ['id' => 'sticker-customer'], 'recipient' => ['id' => 'page-sticker'],
+                'timestamp' => 1784512800000, 'message' => ['mid' => 'sticker-mid'] + $message,
+            ]],
+        ]]], JSON_UNESCAPED_SLASHES);
+        $this->metaWebhook($body, 'sha256='.hash_hmac('sha256', $body, 'meta-app-secret'))->assertOk();
+        $inbound = $connection->channelMessages()->where('direction', 'inbound')->sole();
+        $this->assertTrue((bool) data_get($inbound->payload, 'suppress_reply'));
+        $this->assertFalse((bool) data_get($inbound->payload, 'requires_human'));
+        $this->assertStringNotContainsString('sticker.png', json_encode($inbound->payload));
+        (new ProcessMetaInboundMessage($inbound->id))->handle(app(ConversationEngine::class), app(ChannelMessageDispatcher::class));
+        $conversation = $connection->conversations()->sole();
+        $this->assertSame('ai', $conversation->status);
+        $this->assertSame(1, $conversation->messages()->where('role', 'customer')->count());
+        $this->assertSame(0, $conversation->messages()->where('role', 'assistant')->count());
+        $this->assertSame(0, $connection->channelMessages()->where('direction', 'outbound')->count());
+        Http::assertNothingSent();
+    }
+
+    public static function stickerMessages(): array
+    {
+        return [
+            'message sticker id' => [['sticker_id' => 369239263222822, 'attachments' => [[
+                'type' => 'image', 'payload' => ['url' => 'https://scontent.example/sticker.png'],
+            ]]]],
+            'attachment sticker id' => [['attachments' => [[
+                'type' => 'image', 'payload' => ['sticker_id' => '123', 'url' => 'https://scontent.example/sticker.png'],
+            ]]]],
+            'sticker type' => [['attachments' => [[
+                'type' => 'sticker', 'payload' => ['url' => 'https://scontent.example/sticker.png'],
+            ]]]],
+        ];
+    }
+
+    public function test_ad_referral_and_sticker_do_not_replace_the_customers_text_with_a_photo(): void
+    {
+        $normalizer = app(\App\Services\MetaWebhookNormalizer::class);
+        $question = 'ამ წიგნის შეძენა მინდა, რა ღირს?';
+        foreach (['sticker', 'video'] as $type) {
+            $events = $normalizer->normalize(['object' => 'page', 'entry' => [[
+                'id' => 'page-ad', 'messaging' => [[
+                    'sender' => ['id' => 'customer'], 'recipient' => ['id' => 'page-ad'],
+                    'referral' => ['source' => 'ADS', 'type' => 'OPEN_THREAD', 'ad_id' => 'ad-123',
+                        'ads_context_data' => ['video_url' => 'https://example.com/ad.mp4']],
+                    'message' => ['mid' => 'mid-ad', 'text' => $question, 'attachments' => [[
+                        'type' => $type, 'payload' => ['url' => 'https://example.com/media'],
+                    ]]],
+                ]],
+            ]]]);
+            $this->assertCount(1, $events);
+            $this->assertSame('text', $events[0]['message_type']);
+            $this->assertSame($question, $events[0]['text']);
+            $this->assertFalse($events[0]['suppress_reply']);
+            $this->assertFalse($events[0]['requires_human']);
+        }
+    }
+
+    public function test_reconciliation_preserves_text_beside_non_image_media_as_a_text_turn(): void
+    {
+        Queue::fake();
+        config(['services.openai.key' => null, 'legatus.offline_fallback_enabled' => true]);
+        $connection = $this->connection('facebook', 'page-video-text');
+        Http::fake(['https://graph.facebook.test/*' => Http::response(['data' => [[
+            'id' => 'thread-video', 'messages' => ['data' => [[
+                'id' => 'mid-video-text', 'message' => 'გამარჯობა', 'from' => ['id' => 'video-customer'],
+                'created_time' => now()->subMinute()->toIso8601String(),
+                'attachments' => ['data' => [['mime_type' => 'video/mp4', 'video_data' => ['url' => 'https://example.com/video.mp4']]]],
+            ]]],
+        ]]])]);
+        $this->artisan('legatus:reconcile-meta-inbox --lookback=5')->assertSuccessful();
+        $inbound = $connection->channelMessages()->where('direction', 'inbound')->sole();
+        $this->assertSame('text', $inbound->message_type);
+        $this->assertSame('გამარჯობა', data_get($inbound->payload, 'text'));
+        (new ProcessMetaInboundMessage($inbound->id))->handle(app(ConversationEngine::class), app(ChannelMessageDispatcher::class));
+        $assistant = $connection->conversations()->sole()->messages()->where('role', 'assistant')->sole();
+        $this->assertFalse((bool) data_get($assistant->metadata, 'attachment_unavailable'));
+        $this->assertSame(1, $connection->channelMessages()->where('direction', 'outbound')->count());
+    }
+
+    public function test_reconciled_sticker_is_not_recovered_as_a_customer_photo(): void
+    {
+        Queue::fake();
+        $connection = $this->connection('facebook', 'page-sticker-graph');
+        Http::fake(['https://graph.facebook.test/*' => Http::response(['data' => [[
+            'id' => 'thread-sticker', 'messages' => ['data' => [[
+                'id' => 'mid-sticker-graph', 'message' => '', 'from' => ['id' => 'sticker-customer'],
+                'created_time' => now()->subMinute()->toIso8601String(),
+                'attachments' => ['data' => [[
+                    'mime_type' => 'image/png',
+                    'image_data' => ['url' => 'https://scontent.example/sticker.png', 'render_as_sticker' => true],
+                ]]],
+            ]]],
+        ]]])]);
+        $this->artisan('legatus:reconcile-meta-inbox --lookback=5')->assertSuccessful();
+        $inbound = $connection->channelMessages()->where('direction', 'inbound')->sole();
+        $this->assertTrue((bool) data_get($inbound->payload, 'suppress_reply'));
+        $this->assertSame('sticker', data_get($inbound->payload, 'attachments.0.type'));
+        $this->assertStringNotContainsString('sticker.png', json_encode($inbound->payload));
+        (new ProcessMetaInboundMessage($inbound->id))->handle(app(ConversationEngine::class), app(ChannelMessageDispatcher::class));
+        $this->assertSame('ai', $connection->conversations()->sole()->status);
+        $this->assertSame(0, $connection->channelMessages()->where('direction', 'outbound')->count());
+    }
+
     public function test_inbound_ordering_wait_budget_outlives_the_slowest_supported_turn(): void
     {
         $job = new ProcessMetaInboundMessage(1);
