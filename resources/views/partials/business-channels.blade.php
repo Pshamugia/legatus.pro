@@ -259,6 +259,16 @@
         </div>
         <p class="meta-security">WhatsApp Status/Stories publishing is not shown because Meta does not provide a supported public Cloud API for it.</p>
     </details>
+    <details class="channel-block" id="gmail-channel">
+        <summary class="channel-block__head"><div><h3>Gmail customer email</h3><p>Reply in the original email thread using your business Knowledge.</p></div><span class="channel-status">{{ ($gmailConnection ?? null)?->isActive() ? 'Connected' : 'Not connected' }}</span></summary>
+        <p>Connect a dedicated business mailbox. Only new messages are eligible. Human replies pause AI; group mail, attachments, automated mail and unverified senders require manual review. Google may require an additional approval before reading or replying.</p>
+        @if($gmailConnection ?? null)<p>{{ $gmailConnection->external_account_name }}</p>@if($gmailConnection->last_error)<p role="alert">{{ $gmailConnection->last_error }}</p>@endif @endif
+        @if($canManageChannels)
+            @if($gmailConnection ?? null)<p><a class="btn" href="{{ route('channels.gmail.manage') }}">Gmail settings and approvals</a></p>
+            @elseif(config('gmail.enabled') && config('gmail.client_id') && config('gmail.client_secret'))<p><a class="btn" href="{{ route('channels.gmail.connect') }}">Connect Gmail</a></p>
+            @else<p>Gmail setup is pending platform configuration. Existing channels are unaffected.</p>@endif
+        @endif
+    </details>
 </section>
 
 <style nonce="{{ request()->attributes->get('csp_nonce') }}">

@@ -30,7 +30,7 @@ class ChannelController extends Controller
         $agent = $tenant->agent();
         $snippet = '<script src="'.$this->widgetScriptUrl($agent).'" async></script>';
         $connections = method_exists($agent, 'channelConnections')
-            ? $agent->channelConnections()->whereIn('provider', ['facebook', 'instagram', 'threads', 'linkedin', 'whatsapp'])->get()
+            ? $agent->channelConnections()->whereIn('provider', ['facebook', 'instagram', 'threads', 'linkedin', 'whatsapp', 'gmail'])->get()
             : collect();
 
         $metaChannels = collect([
@@ -84,6 +84,7 @@ class ChannelController extends Controller
                 ? 'Threads authorization expired. Reconnect to resume publishing.' : $threadsConnection?->last_error,
         ];
         $whatsappConnection = $connections->firstWhere('provider', 'whatsapp');
+        $gmailConnection = $connections->firstWhere('provider', 'gmail');
         $whatsappChannel = [
             'connection' => $whatsappConnection,
             'connected' => $whatsappConnection?->isActive() ?? false,
@@ -146,6 +147,7 @@ class ChannelController extends Controller
             'linkedinChannel',
             'threadsChannel',
             'whatsappChannel',
+            'gmailConnection',
             'productCount',
             'knowledgeSourceCount',
             'failedKnowledgeSources',

@@ -30,6 +30,8 @@ class InboxController extends Controller
         }
         $conversations = $query->get();
         $selected = $request->filled('conversation') ? $conversations->firstWhere('id', (int) $request->conversation) : $conversations->first();
+        $gmailEvent = $selected?->channel === 'gmail' && Schema::hasTable('gmail_events')
+            ? \App\Models\GmailEvent::where('conversation_id', $selected->id)->latest('id')->first() : null;
         $assistedOrder = $selected && Schema::hasTable('assisted_order_requests')
             ? \App\Models\AssistedOrderRequest::where('agent_id', $agent->id)->where('conversation_id', $selected->id)
                 ->whereNotNull('confirmed_at')->where('expires_at', '>', now())->first()
@@ -42,7 +44,7 @@ class InboxController extends Controller
             : null;
 
         return view('inbox', compact(
-            'agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount', 'openAiCreditIncident', 'assistedOrder',
+            'agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount', 'openAiCreditIncident', 'assistedOrder', 'gmailEvent',
         ));
     }
 
@@ -60,6 +62,9 @@ class InboxController extends Controller
         $this->own($conversation, $tenant);
         $tenant->authorize(['owner', 'admin', 'agent']);
         $isComment = data_get($conversation->context, 'source_type') === 'social_comment';
+        if ($conversation->channel === 'gmail') {
+            return back()->with('error', 'Reply directly in Gmail. Legatus will import your reply and keep AI paused. No email was sent from this form.');
+        }
         $data = $request->validate(['message' => 'required|string|max:'.($isComment ? 1000 : 2000)]);
         $message = $conversation->messages()->create([
             'role' => 'human',

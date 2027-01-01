@@ -3,6 +3,15 @@
 @section('body')
 @php($isCommentOpportunity = data_get($selected?->context, 'source_type') === 'social_comment')
 @php($selectedCommentProvider = $isCommentOpportunity ? ucfirst(str_replace('_comment', '', $selected->channel)) : null)
+@if($selected?->channel === 'gmail')
+<div role="status" style="padding:12px 20px;background:#fff7e8">
+    Gmail delivery: {{ $gmailEvent?->status === 'sent' ? 'Google confirmed sending' : 'Not confirmed as sent — review Gmail settings' }}.
+    <a href="{{ route('channels.gmail.manage') }}">Settings and approvals</a> ·
+    <a href="https://mail.google.com/mail/u/?authuser={{ urlencode($selected->channelConnection?->external_account_name ?? '') }}#all/{{ rawurlencode(data_get($selected->context, 'gmail_thread_id', '')) }}" target="_blank" rel="noopener noreferrer">Open original Gmail thread</a>.
+    Reply directly in Gmail; native human replies keep AI paused until you resume it.
+</div>
+<style nonce="{{ request()->attributes->get('csp_nonce') }}">#operator-composer .operator-reply-form{display:none!important}</style>
+@endif
 <style nonce="{{ request()->attributes->get('csp_nonce') }}">
 .inbox-mobile-back{display:none}.inbox-thread{min-width:0}.inbox-thread>div{gap:12px}.inbox-thread strong,.inbox-thread p{overflow:hidden;text-overflow:ellipsis}.inbox-thread .channel{flex:0 0 auto;white-space:nowrap}.inbox-context{min-width:0;overflow:auto}.inbox-conversation-identity{min-width:0}.inbox-conversation-identity .channel{overflow-wrap:anywhere}.inbox-conversation-actions{align-items:center;flex-wrap:wrap;justify-content:flex-end}.inbox-conversation-actions form{margin:0}.operator-reply-form input{min-width:0}.customer-feedback{display:table;margin-top:9px;padding:5px 8px;border-radius:9px;font-size:11px;font-weight:800}.customer-feedback--helpful{background:#eaf6df;color:#326d20}.customer-feedback--unhelpful{background:#fff0e8;color:#9a4327}.public-comment-badge{display:inline-flex;align-items:center;gap:5px;margin-top:6px;padding:4px 8px;border-radius:999px;background:#eef2ff;color:#3f4a8a;font-size:11px;font-weight:800}.public-comment-bubble{box-shadow:inset 0 0 0 1px #dfe4ff}.public-comment-bubble>small:first-child{color:#5260a8!important;font-weight:800}.openai-credit-alert{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:14px 0;padding:14px 16px;border:1px solid #efb9aa;border-radius:14px;background:#fff0ec;color:#6f2f20}.openai-credit-alert strong{display:block}.openai-credit-alert p{margin:4px 0 0;font-size:12px;line-height:1.45}.openai-credit-alert .btn{flex:0 0 auto;background:#6f2f20;color:#fff;border-color:#6f2f20}
 @media(max-width:1050px) and (min-width:851px){.inbox-layout{grid-template-columns:290px minmax(0,1fr)!important}.inbox-context{display:none}}

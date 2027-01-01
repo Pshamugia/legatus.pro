@@ -169,6 +169,11 @@ Route::middleware('auth')->group(function () {
         Route::post('/app/inbox/{conversation}/close', [InboxController::class, 'close'])->name('inbox.close');
         Route::get('/app/inbox/{conversation}/poll', [InboxController::class, 'poll'])->name('inbox.poll');
         Route::get('/app/channels', [ChannelController::class, 'index'])->name('channels.index');
+        Route::get('/app/channels/gmail/connect', [\App\Http\Controllers\GmailConnectionController::class, 'connect'])->name('channels.gmail.connect');
+        Route::get('/auth/gmail/callback', [\App\Http\Controllers\GmailConnectionController::class, 'callback'])->name('channels.gmail.callback');
+        Route::get('/app/channels/gmail', [\App\Http\Controllers\GmailConnectionController::class, 'manage'])->name('channels.gmail.manage');
+        Route::post('/app/channels/gmail/approvals/{call}', [\App\Http\Controllers\GmailConnectionController::class, 'approve'])->middleware('throttle:20,1')->name('channels.gmail.approve');
+        Route::delete('/app/channels/gmail/{account}', [\App\Http\Controllers\GmailConnectionController::class, 'disconnect'])->name('channels.gmail.disconnect');
         Route::patch('/app/channels/widget', [ChannelController::class, 'updateWidget'])
             ->middleware('throttle:30,1')
             ->name('channels.widget.update');
