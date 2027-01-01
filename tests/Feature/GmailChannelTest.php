@@ -58,6 +58,29 @@ class GmailChannelTest extends TestCase
     }
     private function process(GmailAccount $account): void { app()->call([new ProcessGmailThread($account->id, 't1'), 'handle']); }
 
+    public function test_every_gmail_tool_mirrors_protocol_method_and_name_in_http_headers(): void
+    {
+        $account = $this->account();
+        Http::fake(function ($request) {
+            if (! $request->hasHeader('MCP-Protocol-Version', $request['params']['_meta']['io.modelcontextprotocol/protocolVersion'])
+                || ! $request->hasHeader('Mcp-Method', $request['method'])
+                || ! $request->hasHeader('Mcp-Name', $request['params']['name'])) {
+                return Http::response(['error' => ['code' => -32020, 'message' => 'HeaderMismatch']], 400);
+            }
+            return Http::response(['result' => ['resultType' => 'complete', 'structuredContent' => ['id' => 'result-1']]]);
+        });
+        $tools = [
+            'search_threads' => ['pageSize' => 1, 'view' => 'THREAD_VIEW_IDS_ONLY'],
+            'get_thread' => ['threadId' => 't1', 'messageFormat' => 'PLAIN_TEXT'],
+            'get_message' => ['messageId' => 'm1', 'messageFormat' => 'RAW'],
+            'reply' => ['messageId' => 'm1', 'body' => 'Test reply'],
+        ];
+        foreach ($tools as $tool => $arguments) {
+            $this->assertSame('result-1', app(GmailClient::class)->call($account, $tool, $arguments)['id']);
+        }
+        Http::assertSentCount(4);
+    }
+
     public function test_connect_callback_encrypts_tokens_and_rejects_replay(): void
     {
         Http::fake([
@@ -146,6 +169,12 @@ class GmailChannelTest extends TestCase
         $this->assertSame('ALLOW_ONCE', $call->fresh()->payload['choice']);
         app(GmailClient::class)->call($account, 'reply', ['messageId' => 'm1', 'body' => 'Reply']);
         Http::assertSent(fn ($r) => data_get($r->data(), 'params.requestState') === 'opaque-state' && data_get($r->data(), 'params.inputResponses.approval_choice.content.approval_choice') === 'ALLOW_ONCE');
+        Http::assertSentCount(2);
+        foreach (Http::recorded() as [$request]) {
+            $this->assertTrue($request->hasHeader('MCP-Protocol-Version', '2026-07-28'));
+            $this->assertTrue($request->hasHeader('Mcp-Method', 'tools/call'));
+            $this->assertTrue($request->hasHeader('Mcp-Name', 'reply'));
+        }
     }
 
     public function test_disconnected_mailbox_never_calls_provider_and_cannot_be_viewed_by_another_tenant(): void

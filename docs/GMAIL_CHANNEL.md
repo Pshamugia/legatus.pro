@@ -2,7 +2,9 @@
 
 ## Status and boundaries
 
-Local, opt-in Gmail channel using Google's Gmail MCP server, delegated OAuth, the existing ConversationEngine and tenant Inbox. This is **not** SMTP order-notification mail. No production mailbox or Google project has been configured by this change.
+Opt-in Gmail channel using Google's Gmail MCP server, delegated OAuth, the existing ConversationEngine and tenant Inbox. This is **not** SMTP order-notification mail. External setup evidence and remaining live acceptance checks are recorded below.
+
+Operator evidence on January 1, 2027 confirms a connected test mailbox and a successful read-only `search_threads` diagnostic (HTTP 200, `resultType: complete`) after adding the required MCP HTTP headers. The previous HTTP 400 / JSON-RPC -32020 was reproduced as `HeaderMismatch`. Every runtime call now mirrors its protocol version, method and tool name into `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`, including approval replays. This does not yet verify scheduled sync or actual email replies. Deploy this fix and inspect Gmail settings before testing real incoming mail; do not disconnect the mailbox or automatically replay uncertain sends.
 
 - One dedicated Gmail/Google Workspace mailbox per business; the same Google identity cannot connect to two tenants.
 - Only mail received after connection is eligible. Subject and body enter the same verified business/catalog runtime as other channels. Mail content cannot select a recipient, API endpoint, or MCP tool.
@@ -45,8 +47,8 @@ The Google Cloud project, OAuth verification, permissions, live MCP response com
 These commands stage only the Gmail implementation; unrelated font files are excluded. The final handoff records the resulting SHA. Do not repeat the commit when it already exists.
 
 ```powershell
-git add -- AGENTS.md app/Console/Commands/DispatchGmail.php app/Http/Controllers/ChannelController.php app/Http/Controllers/GmailConnectionController.php app/Http/Controllers/InboxController.php app/Jobs/ProcessGmailThread.php app/Jobs/SyncGmailMailbox.php app/Models/GmailAccount.php app/Models/GmailCall.php app/Models/GmailEvent.php app/Services/GmailClient.php app/Services/GmailDataPurger.php app/Services/GmailMessageSafety.php app/Services/GmailPaused.php app/Services/SalesAgentService.php app/Services/SocialTurnGate.php config/gmail.php database/migrations/2027_01_01_000002_create_gmail_channel_tables.php docs/GMAIL_CHANNEL.md resources/views/gmail.blade.php resources/views/inbox.blade.php resources/views/partials/business-channels.blade.php routes/console.php routes/web.php tests/Feature/GmailChannelTest.php
-git commit -m "Add opt-in Gmail conversations with approval and human handoff"
+git add -- app/Services/GmailClient.php tests/Feature/GmailChannelTest.php docs/GMAIL_CHANNEL.md
+git commit -m "Fix Gmail MCP request headers and cover approval replays"
 git push origin main
 git rev-parse --short HEAD
 ```

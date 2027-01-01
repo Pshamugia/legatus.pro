@@ -73,7 +73,14 @@ class GmailClient
                 $call->update(['status' => 'sending']); // Never automatically replay an ambiguous write.
             }
             try {
-                $response = Http::withToken($token)->withHeaders(['Accept' => 'application/json, text/event-stream'])
+                // Stateless MCP requires HTTP routing headers to match the JSON body on every call,
+                // including approval replays. Missing headers cause HTTP 400 / HeaderMismatch (-32020).
+                $response = Http::withToken($token)->withHeaders([
+                    'Accept' => 'application/json, text/event-stream',
+                    'MCP-Protocol-Version' => $params['_meta']['io.modelcontextprotocol/protocolVersion'],
+                    'Mcp-Method' => 'tools/call',
+                    'Mcp-Name' => $params['name'],
+                ])
                     ->connectTimeout(3)->timeout(20)->post('https://gmailmcp.googleapis.com/mcp/v1', [
                         'jsonrpc' => '2.0', 'id' => $call->id, 'method' => 'tools/call', 'params' => $params,
                     ]);
