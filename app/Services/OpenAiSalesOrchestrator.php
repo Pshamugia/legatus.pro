@@ -276,6 +276,39 @@ class OpenAiSalesOrchestrator
                 $inputTokens, $outputTokens, $modelUsage, 'semantic_existing_order_handoff',
             );
         }
+        if (($catalogContext['needs_product_identity'] ?? false) === true
+            && $explicitNameIdentity === null
+            && ! is_numeric($catalogContext['referenced_product_id'] ?? null)
+            && ! $humanRequestAuthorized
+            && ($catalogContext['recommendation_scope'] ?? 'none') === 'none'
+            && ($catalogContext['delivery_request_type'] ?? 'none') === 'none'
+            && ($catalogContext['is_business_knowledge_request'] ?? false) !== true) {
+            // Buying intent without an identified item is not an inventory
+            // request. Do not let a generic merchandise noun trigger a search
+            // and later overwrite the question with a catalog-miss fallback.
+            $used[] = ['name' => 'resolve_catalog_context', 'arguments' => [], 'result' => $catalogContext];
+            $used[] = ['name' => 'clarify_purchase_identity', 'arguments' => [], 'result' => ['ok' => true]];
+            $conversation->increment('input_tokens', $inputTokens);
+            $conversation->increment('output_tokens', $outputTokens);
+            $conversation->update(['openai_response_id' => null]);
+            AgentRun::create([
+                'agent_id' => $agent->id, 'conversation_id' => $conversation->id,
+                'model' => $primaryModel, 'route' => 'purchase_identity_clarification',
+                'status' => 'completed', 'tools_used' => PrivacyRedactor::toolTrace($used),
+                'input_tokens' => $inputTokens, 'output_tokens' => $outputTokens,
+                'model_usage' => array_values($modelUsage),
+                'latency_ms' => (int) ((microtime(true) - $started) * 1000),
+            ]);
+
+            return [
+                'text' => $this->usesGeorgianForShortTurn($conversation, $message)
+                    ? 'რისი შეძენა გსურთ?'
+                    : 'What would you like to purchase?',
+                'intent' => 'clarification', 'confidence' => 1, 'handoff' => false,
+                'escalation_reason' => null, 'products' => collect(), 'sources' => [],
+                'tools_used' => collect($used)->pluck('name')->unique()->values()->all(),
+            ];
+        }
         $broadRecommendation = is_array($catalogContext)
             && ($catalogContext['recommendation_scope'] ?? 'none') === 'broad';
         if (is_array($catalogContext) && ($catalogContext['recommendation_scope'] ?? 'none') !== 'none') {
@@ -3148,6 +3181,10 @@ class OpenAiSalesOrchestrator
         return ['type' => 'json_schema', 'name' => 'catalog_follow_up', 'strict' => true, 'schema' => [
             'type' => 'object',
             'properties' => [
+                'needs_product_identity' => [
+                    'type' => 'boolean',
+                    'description' => 'True only when the customer expresses a new purchase/booking intention but has not identified what they want, and the complete dialogue supplies no uniquely referenced item. A generic merchandise noun alone in a buying intention is not a request to browse inventory. Ask what they want before searching. False for a named item, creator, brand, a request to browse a category, an explicit recommendation request, buying instructions, delivery/policy questions, an existing order, or a purchase of an item identifiable from previous turns. Never discard a product already identified in the conversation.',
+                ],
                 'is_existing_order_request' => [
                     'type' => 'boolean',
                     'description' => 'True when the current customer goal is to verify, track, change, or resolve an order they may already have placed, including whether checkout succeeded. A product title mentioned only to identify that order does not make this an inventory request. False for a new purchase, general buying instructions, or a question about product availability.',
@@ -3199,7 +3236,7 @@ class OpenAiSalesOrchestrator
                 'exclude_product_ids' => ['type' => 'array', 'items' => ['type' => 'integer']],
                 'expects_complete_set' => ['type' => 'boolean'],
             ],
-            'required' => ['is_existing_order_request', 'existing_order_request_evidence', 'is_delivery_request', 'delivery_request_type', 'delivery_city', 'is_human_request', 'human_request_evidence', 'requested_discount_percent', 'discount_request_evidence', 'is_business_knowledge_request', 'knowledge_query', 'knowledge_scope', 'is_catalog_follow_up', 'catalog_scope_action', 'recommendation_scope', 'recommendation_query', 'recommendation_category', 'recommendation_occasion', 'resolved_query', 'resolved_queries', 'referenced_product_id', 'resolved_category', 'product_language', 'catalog_match_scope', 'exclude_product_ids', 'expects_complete_set'],
+            'required' => ['needs_product_identity', 'is_existing_order_request', 'existing_order_request_evidence', 'is_delivery_request', 'delivery_request_type', 'delivery_city', 'is_human_request', 'human_request_evidence', 'requested_discount_percent', 'discount_request_evidence', 'is_business_knowledge_request', 'knowledge_query', 'knowledge_scope', 'is_catalog_follow_up', 'catalog_scope_action', 'recommendation_scope', 'recommendation_query', 'recommendation_category', 'recommendation_occasion', 'resolved_query', 'resolved_queries', 'referenced_product_id', 'resolved_category', 'product_language', 'catalog_match_scope', 'exclude_product_ids', 'expects_complete_set'],
             'additionalProperties' => false,
         ]];
     }

@@ -22,6 +22,79 @@ class OpenAiOrchestrationTest extends TestCase
 {
     use RefreshDatabase;
 
+    #[DataProvider('unspecifiedPurchaseRequests')]
+    public function test_unspecified_purchase_asks_identity_before_any_catalog_lookup(string $message, string $genericQuery, string $channel): void
+    {
+        $this->seed();
+        $agent = Agent::firstOrFail();
+        $agent->update(['settings' => array_replace($agent->settings ?? [], [
+            'catalog_search_url' => 'https://shop.example/search?q={query}',
+        ])]);
+        $conversation = $agent->conversations()->create([
+            'visitor_id' => 'unspecified-purchase', 'status' => 'ai', 'channel' => $channel,
+        ]);
+        config(['services.openai.key' => 'test-key']);
+        $draftCalls = 0;
+        Http::fake(function ($request) use ($genericQuery, &$draftCalls) {
+            if (! str_contains($request->url(), 'api.openai.com')) {
+                return Http::response('<html><body>No results</body></html>');
+            }
+            if (str_ends_with($request->url(), '/moderations')) {
+                return Http::response(['results' => [['flagged' => false]]]);
+            }
+            if (data_get($request->data(), 'text.format.name') === 'catalog_follow_up') {
+                return Http::response($this->catalogContextResponse([
+                    'needs_product_identity' => true,
+                    // A generic merchandise noun must not cause an inventory
+                    // lookup even if the resolver also fills these fields.
+                    'is_catalog_follow_up' => true,
+                    'catalog_scope_action' => 'replace',
+                    'catalog_match_scope' => 'entity_family',
+                    'resolved_query' => $genericQuery,
+                    'resolved_queries' => [$genericQuery],
+                ], 'purchase-context'));
+            }
+            if (++$draftCalls === 1) {
+                return Http::response(['id' => 'purchase-search', 'output' => [[
+                    'type' => 'function_call', 'name' => 'search_products', 'call_id' => 'purchase-search',
+                    'arguments' => json_encode(['query' => $genericQuery, 'match_scope' => 'entity_family']),
+                ]], 'usage' => []]);
+            }
+            return Http::response(['id' => 'purchase-draft', 'output' => [[
+                'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'text' => 'Which product would you like to purchase?',
+                    'intent' => 'clarification', 'confidence' => 1, 'handoff' => false,
+                    'escalation_reason' => null, 'clarification_next_tool' => 'search_products',
+                    'clarification_missing_input' => 'query', 'product_ids' => [],
+                    'sources' => [], 'factual_claims' => [],
+                ])]],
+            ]], 'usage' => []]);
+        });
+
+        $reply = app(SalesAgentService::class)->reply($agent, $message, $conversation);
+
+        $this->assertSame('clarification', $reply['intent']);
+        $this->assertFalse($reply['handoff']);
+        $this->assertCount(0, $reply['products']);
+        $this->assertSame(1, substr_count($reply['text'], '?'));
+        $this->assertStringNotContainsString('ვერ გადავამოწმე', $reply['text']);
+        $run = AgentRun::where('conversation_id', $conversation->id)->latest('id')->firstOrFail();
+        $names = collect($run->tools_used)->pluck('name')->all();
+        $this->assertContains('clarify_purchase_identity', $names);
+        $this->assertNotContains('search_products', $names);
+        $this->assertNotContains('recommend_products', $names);
+        Http::assertNotSent(fn ($request): bool => str_starts_with($request->url(), 'https://shop.example/'));
+    }
+
+    public static function unspecifiedPurchaseRequests(): array
+    {
+        return [
+            'book messenger' => ['წიგნის შეძენა მინდა', 'წიგნი', 'facebook'],
+            'shoes widget' => ['I want to buy shoes', 'shoes', 'widget'],
+            'service instagram' => ['I want to book a service', 'service', 'instagram'],
+        ];
+    }
+
     public function test_short_book_intake_offer_uses_prior_customer_turns_and_verified_business_knowledge(): void
     {
         $this->seed();
@@ -5479,7 +5552,8 @@ class OpenAiOrchestrationTest extends TestCase
         $this->assertNotContains($wrong->id, collect($reply['products'])->pluck('id')->all());
     }
 
-    public function test_singular_purchase_reference_uses_the_product_named_in_the_prior_reply_not_incidental_cards(): void
+    #[DataProvider('purchaseIdentityFlags')]
+    public function test_singular_purchase_reference_uses_the_product_named_in_the_prior_reply_not_incidental_cards(bool $needsIdentity): void
     {
         $this->seed();
         $agent = Agent::firstOrFail();
@@ -5541,6 +5615,7 @@ class OpenAiOrchestrationTest extends TestCase
             ->push(['results' => [['flagged' => false]]])
             ->push(['id' => 'reference-resolution', 'output' => [[
                 'type' => 'message', 'content' => [['type' => 'output_text', 'text' => json_encode([
+                    'needs_product_identity' => $needsIdentity,
                     'is_delivery_request' => false,
                     'delivery_request_type' => 'none',
                     'is_human_request' => false,
@@ -5600,6 +5675,11 @@ class OpenAiOrchestrationTest extends TestCase
             '"explicitly_mentioned_in_recent_assistant_reply":true',
             (string) $resolverRequest->data()['instructions'],
         );
+    }
+
+    public static function purchaseIdentityFlags(): array
+    {
+        return ['resolved reference' => [false], 'contradictory missing identity flag' => [true]];
     }
 
     public function test_wholesale_discovery_cannot_be_handed_off_by_the_final_model_draft_alone(): void
