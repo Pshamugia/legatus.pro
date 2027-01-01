@@ -132,9 +132,10 @@ class ConversationEngine
             ));
         }
 
-        $reply = $interactionIntent === null
+        $assistedReply = app(AssistedOrderService::class)->respond($agent, $conversation, $customerMessage, $text);
+        $reply = $assistedReply ?? ($interactionIntent === null
             ? $this->salesAgent->reply($agent, $text, $conversation)
-            : $this->salesAgent->reply($agent, $text, $conversation, $interactionIntent);
+            : $this->salesAgent->reply($agent, $text, $conversation, $interactionIntent));
         $reply = ($this->reliabilityGuard ?? app(ResponseReliabilityGuard::class))
             ->enforce($agent, $conversation, $text, $reply);
 

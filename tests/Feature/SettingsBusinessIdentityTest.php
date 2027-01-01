@@ -12,6 +12,22 @@ class SettingsBusinessIdentityTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_order_intake_requires_recipient_and_is_scoped_to_the_current_business(): void
+    {
+        [$owner, $agent] = $this->tenant('order-intake-settings', 'owner', 'Business', 'Assistant');
+        [, $other] = $this->tenant('other-order-intake-settings', 'owner', 'Other business', 'Other assistant');
+        $this->actingAs($owner)->put(route('settings.update'), $this->validSettings([
+            'order_intake_enabled' => 1, 'order_intake_email' => '',
+        ]))->assertSessionHasErrors('order_intake_email');
+        $this->assertFalse((bool) data_get($agent->fresh()->settings, 'order_intake_enabled'));
+        $this->actingAs($owner)->put(route('settings.update'), $this->validSettings([
+            'order_intake_enabled' => 1, 'order_intake_email' => 'orders@example.com',
+        ]))->assertSessionHasNoErrors();
+        $this->assertTrue(data_get($agent->fresh()->settings, 'order_intake_enabled'));
+        $this->assertSame('orders@example.com', data_get($agent->fresh()->settings, 'order_intake_email'));
+        $this->assertNull(data_get($other->fresh()->settings, 'order_intake_email'));
+    }
+
     public function test_settings_clearly_separates_business_and_assistant_names(): void
     {
         [$owner] = $this->tenant('brand-workspace', 'owner', 'Old Brand', 'Old Assistant');

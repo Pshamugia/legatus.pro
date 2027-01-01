@@ -12,6 +12,7 @@ Artisan::command('inspire', function () {
 // language or category index per tick so new products enter rotation.
 Schedule::command('legatus:sync-knowledge --auto-social-sources')->everyFiveMinutes()->withoutOverlapping(10);
 Schedule::command('legatus:purge-expired-data')->dailyAt('03:45')->withoutOverlapping();
+Schedule::command('legatus:order-intake --dispatch')->everyMinute()->withoutOverlapping();
 Schedule::command('legatus:expire-reservations')->everyMinute()->withoutOverlapping();
 // The catalog is an authoritative discovery snapshot. Price and stock are checked
 // live per customer question, so an hourly refresh avoids hammering shared stores.

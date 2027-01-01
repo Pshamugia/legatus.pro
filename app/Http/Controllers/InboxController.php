@@ -30,6 +30,10 @@ class InboxController extends Controller
         }
         $conversations = $query->get();
         $selected = $request->filled('conversation') ? $conversations->firstWhere('id', (int) $request->conversation) : $conversations->first();
+        $assistedOrder = $selected && Schema::hasTable('assisted_order_requests')
+            ? \App\Models\AssistedOrderRequest::where('agent_id', $agent->id)->where('conversation_id', $selected->id)
+                ->whereNotNull('confirmed_at')->where('expires_at', '>', now())->first()
+            : null;
         $openAiCreditIncident = $request->user()?->isSuperAdmin() && Schema::hasTable('platform_health_incidents')
             ? PlatformHealthIncident::query()
                 ->where('incident_key', 'openai.credit_exhausted')
@@ -38,7 +42,7 @@ class InboxController extends Controller
             : null;
 
         return view('inbox', compact(
-            'agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount', 'openAiCreditIncident',
+            'agent', 'conversations', 'selected', 'status', 'source', 'needsHumanCount', 'openAiCreditIncident', 'assistedOrder',
         ));
     }
 

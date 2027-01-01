@@ -33,6 +33,18 @@
 @else<div style="display:grid;place-items:center;height:100%;color:var(--muted)">Select a conversation</div>@endif</section>
 <aside class="inbox-context" style="background:white;padding:20px">@if($selected)<span class="eyebrow">Handoff brief</span><h3 style="margin-bottom:8px">What you need to know</h3><p style="font-size:13px;color:var(--muted);line-height:1.6">{{ $selected->handoff_summary ?? 'Legatus is still handling this conversation. A concise brief appears here when human judgment is needed.' }}</p>@if($selected->handoff_reason)<div class="panel" style="padding:12px;background:#fff7e8;font-size:12px"><b>Escalation reason</b><br>{{ $selected->handoff_reason }}</div>@endif
 @if($selected->suggested_reply)<div class="panel" style="padding:12px;background:#f2f5ff;font-size:12px;margin-top:10px"><b>Suggested reply</b><p id="suggested-copy" style="line-height:1.5">{{ $selected->suggested_reply }}</p>@if($selected->status==='human')<button class="btn ghost" id="use-suggested-reply" type="button" style="padding:7px 10px">Use reply</button>@endif</div>@endif
+@if($assistedOrder ?? null)
+<details open style="margin-top:18px;overflow-wrap:anywhere">
+    <summary><b>Confirmed order request #{{ $assistedOrder->id }}</b></summary>
+    <p class="channel">Email status: {{ $assistedOrder->status }} · Manual processing required</p>
+    <p class="channel">Not a placed order. Verify delivery, total and payment terms with the customer.</p>
+    @foreach(data_get($assistedOrder->payload, 'verified_items', []) as $item)
+        <p>{{ $item['name'] }} × {{ $item['quantity'] }} — {{ number_format($item['price'] * $item['quantity'], 2) }} {{ data_get($assistedOrder->payload, 'currency') }}</p>
+    @endforeach
+    <dl>@foreach(data_get($assistedOrder->payload, 'contact', []) as $field => $value)<dt>{{ ucfirst($field) }}</dt><dd style="margin-left:0">{{ $value }}</dd>@endforeach</dl>
+    <p class="channel">Confirmed {{ $assistedOrder->confirmed_at }} · Customer message #{{ $assistedOrder->confirmation_message_id }}</p>
+</details>
+@endif
 <h3 style="margin-top:25px">Customer context</h3>@if($selected->lead)<p class="channel">Consented contact · retained until {{ $selected->lead->retention_until?->toDateString() }}</p><b>{{ $selected->lead->name ?? 'Lead' }}</b><div style="font-size:12px;color:var(--muted)">{{ $selected->lead->email ?? $selected->lead->phone ?? 'No contact field' }}</div>@endif<p class="channel">Intent</p><b>{{ $selected->intent ?? 'Unknown' }}</b><p class="channel">Outcome</p><b>{{ $selected->outcome ? str_replace('_',' ',$selected->outcome) : 'In progress' }}</b>@if($selected->outcome_value>0)<span class="channel"> · {{ number_format($selected->outcome_value,2) }} ₾</span>@endif<p class="channel">Priority</p><b>{{ ucfirst($selected->priority) }}</b><p class="channel">Messages</p><b>{{ $selected->messages->count() }}</b><h3 style="margin-top:25px">AI trace</h3>@foreach(($selected->messages->where('role','assistant')->last()?->metadata['tools_used']??[]) as $tool)<span class="tag" style="margin:3px">{{ $tool }}</span>@endforeach
 @endif</aside></div></main></div>
 @if($selected)

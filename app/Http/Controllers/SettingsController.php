@@ -53,6 +53,8 @@ class SettingsController extends Controller
             'tone' => ['required', 'string', 'max:100'],
             'human_handoff_enabled' => ['sometimes', 'boolean'],
             'automatic_comment_replies_enabled' => ['sometimes', 'boolean'],
+            'order_intake_enabled' => ['sometimes', 'boolean'],
+            'order_intake_email' => ['nullable', 'required_if:order_intake_enabled,1', 'email', 'max:254'],
             'handoff_threshold' => 'required|numeric|min:0|max:1',
             'discount_limit' => 'required|numeric|min:0|max:100',
             'business_hours' => 'nullable|max:300',
@@ -90,6 +92,8 @@ class SettingsController extends Controller
             $settings = array_merge($agent->settings ?? [], [
                 'human_handoff_enabled' => (bool) ($data['human_handoff_enabled'] ?? $agent->humanHandoffEnabled()),
                 'automatic_comment_replies_enabled' => (bool) ($data['automatic_comment_replies_enabled'] ?? $agent->automaticCommentRepliesEnabled()),
+                'order_intake_enabled' => (bool) ($data['order_intake_enabled'] ?? data_get($agent->settings, 'order_intake_enabled', false)),
+                'order_intake_email' => $data['order_intake_email'] ?? data_get($agent->settings, 'order_intake_email'),
                 'handoff_threshold' => (float) $data['handoff_threshold'],
                 'discount_limit' => (float) $data['discount_limit'],
                 'business_hours' => $data['business_hours'],

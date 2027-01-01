@@ -102,6 +102,14 @@
                     <span><b>Enable human handoff</b><small style="display:block;color:var(--muted);margin-top:4px">Allow customers to request a person and let Legatus transfer conversations that genuinely require human judgment. Turn this off for AI-only support.</small></span>
                 </label>
                 <input type="hidden" name="automatic_comment_replies_enabled" value="0">
+                <input type="hidden" name="order_intake_enabled" value="0">
+                <label class="tag" style="display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:14px">
+                    <input type="checkbox" name="order_intake_enabled" value="1" style="width:auto;margin-top:3px" @checked((bool) old('order_intake_enabled', data_get($agent->settings, 'order_intake_enabled', false))) @disabled(! $canManageSettings)>
+                    <span><b>Assisted order requests</b><small style="display:block;color:var(--muted);margin-top:4px">When a customer cannot use checkout, collect their details privately and email a request only after they confirm its summary. Requests require manual processing; this does not create website orders.</small></span>
+                </label>
+                <label for="order-intake-email">Order request recipient</label>
+                <input id="order-intake-email" name="order_intake_email" type="email" maxlength="254" value="{{ old('order_intake_email', data_get($agent->settings, 'order_intake_email')) }}" @disabled(! $canManageSettings)>
+                @error('order_intake_email')<p role="alert">{{ $message }}</p>@enderror
                 <label class="tag" style="display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:14px">
                     <input type="checkbox" name="automatic_comment_replies_enabled" value="1" style="width:auto;margin-top:3px" @checked((bool) old('automatic_comment_replies_enabled', $agent->automaticCommentRepliesEnabled())) @disabled(! $canManageSettings)>
                     <span><b>Automatic Facebook & Instagram comment replies</b><small style="display:block;color:var(--muted);margin-top:4px">Legatus answers safe public comments automatically using the same verified business data. Sensitive, private or unresolved requests are kept in Needs human without a public guess.</small></span>
